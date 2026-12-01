@@ -119,6 +119,30 @@ canvas.drag{cursor:grabbing}
 }
 #tooltip b{color:var(--accent2)}
 #tooltip .k{color:var(--dim)}
+/* КАРТОЧКА, ОТКРЫТАЯ НАЖАТИЕМ. Внизу слева, чтобы не закрывать то, на что
+   человек только что нажал. На телефоне — на всю ширину снизу. */
+#pick{
+  position:absolute;left:14px;bottom:14px;background:#fff;border:1px solid var(--line);
+  border-radius:12px;padding:11px 13px;font-size:13px;color:var(--text);
+  min-width:200px;max-width:300px;display:none;z-index:6;
+  box-shadow:0 8px 26px #0d111727;
+}
+#pick .close{position:absolute;right:6px;top:4px;border:0;background:transparent;
+  font-size:17px;line-height:1;color:#8a94a1;cursor:pointer;padding:2px 6px}
+#pick .close:hover{color:#14181f}
+#tooltip .oc{min-width:180px}
+/* КАРТОЧКА ОБЪЕКТА — одна на подсказку и на нажатие. */
+.oc{line-height:1.45}
+.oc-name{font-size:15px;font-weight:700;color:#14181f;margin-bottom:2px}
+.oc-sub{font-size:12px;color:#59636f;margin-bottom:6px}
+.oc-bonus{font-size:13px;font-weight:600;color:#15803d;background:#eaf6ee;
+  border-radius:6px;padding:4px 7px;margin:4px 0 6px;display:inline-block}
+.oc-muted{font-size:12px;color:#8a94a1;margin:4px 0 6px}
+.oc-kv{display:flex;justify-content:space-between;gap:14px;font-size:12.5px;
+  padding:1.5px 0;color:#59636f}
+.oc-kv b{color:#14181f;font-weight:600;white-space:nowrap}
+.oc-coord{font-size:11.5px;color:#8a94a1;margin-top:6px;letter-spacing:.02em}
+.oc-tag{color:#fff;border-radius:4px;padding:1px 5px;font-size:11.5px;font-weight:700}
 aside{
   width:470px;flex:0 0 470px;background:var(--panel);
   display:flex;flex-direction:column;min-height:0;
@@ -244,8 +268,19 @@ aside{
   .legend b{font-size:12px}
   .legend .note{display:none}
   .legend .row{gap:5px}
-  .zoom{right:8px;bottom:auto;top:26px;flex-direction:row}
-  .zoom button{width:36px;height:36px}
+  /* Кнопки зума на телефоне — крупнее: палец, а не курсор. */
+  .zoom{right:8px;bottom:8px;top:auto;flex-direction:column;gap:8px}
+  .zoom button{width:44px;height:44px;font-size:20px}
+  /* Карточка нажатия на телефоне — во всю ширину снизу, поверх карты.
+     В углу 200 px она обрезала половину названия. */
+  #pick{
+    left:6px;right:6px;bottom:6px;max-width:none;min-width:0;
+    padding:12px 14px;font-size:14px;border-radius:14px;
+    max-height:46vh;overflow:auto;
+  }
+  #pick .oc-name{font-size:16px}
+  #pick .oc-kv{font-size:14px}
+  #tooltip{display:none !important}
   .tiles{padding:10px 10px 6px;gap:6px}
   .tile{padding:8px 9px}
   .tile .n{font-size:19px}
@@ -286,6 +321,7 @@ aside{
     <div class="mapwrap">
       <canvas id="cv"></canvas>
       <div id="tooltip"></div>
+      <div id="pick"></div>
       <div class="legend" id="legend"></div>
       <div class="zoom">
         <button data-z="in" title="Приблизить">+</button>
@@ -331,8 +367,18 @@ aside{
 
 const CFG = {
   dataUrl: (new URLSearchParams(location.search)).get('data') || 'data.json',
+  // КАТАЛОГ ОБЪЕКТОВ — второй файл рядом со страницей.
+  //
+  // В пакете карты нет ни бонуса захвата, ни дохода в час: сервер отдаёт
+  // координаты и тип. Всё это есть только на карточках в игре, поэтому
+  // один раз снято со скриншотов и лежит рядом в catalog.json. Данные
+  // скана главнее по «свежести», но каталог главнее по ПОЛНОТЕ: он знает
+  // названия («Деревня» против «Мельничного поместья») и всю сетку 13×13,
+  // тогда как скан видит только шесть средних рядов.
+  catalogUrl: (new URLSearchParams(location.search)).get('catalog') || 'catalog.json',
   staleHours: 30,
 };
+let CAT = null;
 let DATA = null;
 let TAB = 'cities';
 let SEL = null;
@@ -443,6 +489,22 @@ function showNoData() {
 }
 
 async function boot() {
+  // КАТАЛОГ ЗАГРУЖАЕТСЯ ПЕРВЫМ, но НЕ ОБЯЗАТЕЛЕН.
+  //
+  // Он даёт то, чего в data.json нет и быть не может: названия построек,
+  // бонус захвата, доход в час и всю сетку 13×13. Если каталог не
+  // опубликован или не читается, страница обязана работать как раньше —
+  // на данных скана, пусть и с шестью рядами. Поэтому ошибка каталога
+  // только пишется в консоль и НЕ мешает загрузке данных.
+  try {
+    CAT = (window._CATALOG && typeof window._CATALOG === 'object')
+      ? window._CATALOG
+      : await loadFrom(CFG.catalogUrl);
+  } catch (e) {
+    CAT = null;
+    if (window.console) console.warn('каталог не загружен:', e.message);
+  }
+
   if (window.__MAP_DATA__ && typeof window.__MAP_DATA__ === 'object') {
     apply(window.__MAP_DATA__, 'встроено в страницу');
     return;
@@ -478,6 +540,7 @@ function apply(j, srcName) {
   document.querySelectorAll('.zoom').forEach(z => { z.style.display = ''; });
   $('drop').classList.remove('on');
   $('banner').classList.remove('on');
+  mergeCatalog();
   numberObjects();
   // Восстанавливаем выбранный вид: плитки или схема.
   // Приоритет: явный параметр в ссылке → запомненный выбор → схема.
@@ -509,13 +572,29 @@ function apply(j, srcName) {
   TILE.on = on;
   const _bt = $('btnTiles');
   if (_bt) _bt.classList.toggle('on', TILE.on);
+  // Каталог мог дать бо́льшую сетку (13×13 против 13×6 у скана) — тогда
+  // прежний размер плитки уже неверен, сбрасываем его, чтобы tileFit
+  // посчитал заново под новые размеры.
+  TILE.s = 0;
   renderAll();
-  // В плиточном режиме начинаем с ЦЕНТРА КАРТЫ, а не с левого верхнего
-  // угла. Центр — это штаб альянса (плитка уровня 7), главный ориентир:
-  // от него видно кольца с раскопками и городами. Без этого человек
-  // при открытии видел верхний левый угол и должен был сам тащить карту.
-  if (TILE.on) { tileFit(); tileCenterHub(); draw(); }
+  // Открываем ВСЮ КАРТУ, а не её центр.
+  //
+  // Прошлая версия ставила камеру на штаб при минимальном размере
+  // плитки 168 px. На сетке 13×13 это 2210 px: в окно влезали четыре
+  // кольца из шести, и внешнее кольцо «Деревни» не было видно ни с
+  // одной стороны. Пользователь так и описал: «первый ряд не виден,
+  // сразу начинается второй уровень».
+  if (TILE.on) { tileShowAll(); }
   else fitView();
+  // Ссылка на конкретный объект: ?pick=412,500 откроет его карточку.
+  // Полезно и для проверки, и чтобы послать человеку точку на карте.
+  try {
+    const pk = new URLSearchParams(location.search).get('pick');
+    if (pk) {
+      const xy = pk.split(',').map(Number);
+      setTimeout(() => { if (window.__pickAt) window.__pickAt(xy[0], xy[1]); }, 120);
+    }
+  } catch (e) {}
 }
 
 function tierClass(t) {
@@ -525,6 +604,82 @@ function tierClass(t) {
   if (n >= 60) return 't60';
   if (n >= 40) return 't40';
   return 't30';
+}
+
+// СЛИЯНИЕ КАТАЛОГА С ДАННЫМИ СКАНА.
+//
+// Зачем: скан и каталог знают РАЗНОЕ, и ни один не полон.
+//
+//   скан    — свежие координаты и прочность, но НЕ знает названий
+//             («Деревня» и «Мельничное поместье» для него один тип),
+//             бонуса (2 города из 39) и дохода в час (ни одного);
+//   каталог — названия, бонус, кристалл и уголь в час, но снят один раз
+//             со скриншотов и не обновляется.
+//
+// Правило слияния: КАТАЛОГ ДОПОЛНЯЕТ, а не заменяет. Координаты,
+// прочность и печи берутся из свежего скана; название, бонус и доход —
+// из каталога, потому что в пакете их нет вовсе.
+//
+// Если каталога нет, функция ничего не делает: страница остаётся на
+// данных скана и честно показывает «бонус не подтверждён».
+function mergeCatalog() {
+  if (!CAT || !Array.isArray(CAT.cells) || !DATA) return;
+  const by = new Map();
+  for (const c of CAT.cells) by.set(c.x + ',' + c.y, c);
+  let named = 0, bonused = 0, rated = 0;
+
+  for (const g of (DATA.cities || [])) {
+    const c = by.get(g.x + ',' + g.y);
+    if (!c) continue;
+    // Название и уровень — из карточки: она единственный источник,
+    // который различает деревню и поместье.
+    if (c.name) { g.name = c.name; named++; }
+    if (c.level != null) g.level = c.level;
+    if (c.level_name) g.level_name = c.level_name;
+    // Бонус: каталог главнее, потому что у скана он есть у двух городов
+    // из тридцати девяти, а тут — у каждого.
+    if (c.bonus) { g.bonus = c.bonus; g.exact = true; g.variants = [c.bonus]; bonused++; }
+    if (c.crystal_h != null) { g.crystal = c.crystal_h; g.crystal_h = c.crystal_h; rated++; }
+    if (c.hp != null && g.hp == null) g.hp = c.hp;
+    if (c.garrison != null) g.garrison = c.garrison;
+  }
+
+  for (const e of (DATA.excavations || [])) {
+    const c = by.get(e.x + ',' + e.y);
+    if (!c) continue;
+    if (c.name) e.name = c.name;
+    if (c.bonus) { e.bonus = c.bonus; e.exact = true; }
+    if (c.coal_h != null) { e.coal = c.coal_h; e.coal_h = c.coal_h; }
+    if (c.crystal_h != null) { e.crystal = c.crystal_h; e.crystal_h = c.crystal_h; rated++; }
+    if (c.level != null) e.level = c.level;
+  }
+
+  // ПЕЧИ: к каталогу прибавляем прочность из скана, если она свежее.
+  // В каталоге снимок на момент скриншота, в скане — на момент скана.
+  for (const f of (DATA.furnaces || [])) {
+    const c = (CAT.furnaces || []).find(z => z.x === f.x && z.y === f.y);
+    if (c) {
+      if (c.tag) f.tag = c.tag;
+      if (c.troops != null) f.troops = c.troops;
+      if (c.status) f.status = c.status;
+      if (c.hp_cur != null && !f.hp) f.hp = c.hp_cur;
+    }
+  }
+
+  // Печи, которых скан не видел, но которые есть в каталоге, — тоже в
+  // список: пропустить печь значит не показать половину карты альянсов.
+  const known = new Set((DATA.furnaces || []).map(f => f.x + ',' + f.y));
+  for (const c of (CAT.furnaces || [])) {
+    if (known.has(c.x + ',' + c.y)) continue;
+    DATA.furnaces = DATA.furnaces || [];
+    DATA.furnaces.push({
+      x: c.x, y: c.y, alliance: c.tag, owner: c.name,
+      level: c.level || 1, hp: c.hp_cur || null,
+      parts: 0, troops: c.troops, status: c.status, fromCatalog: true,
+    });
+  }
+
+  DATA._merged = {named, bonused, rated};
 }
 
 function numberObjects() {
@@ -658,7 +813,12 @@ function cityCard(c) {
     : '<div class="bonus unknown">какой именно бонус — не подтверждён</div>';
   const facts = [];
   if (c.hp != null) facts.push('<span>прочность <i>' + esc(fmtNum(c.hp)) + '</i></span>');
-  if (c.crystal != null) facts.push('<span>кристаллы <i>' + esc(fmtNum(c.crystal)) + '</i></span>');
+  if (c.crystal != null) {
+    facts.push('<span>огненный кристалл <i>' + esc(fmtNum(c.crystal)) + ' / ч</i></span>');
+  }
+  if (c.garrison != null) {
+    facts.push('<span>гарнизон <i>' + esc(c.garrison) + '</i></span>');
+  }
   facts.push('<span>координаты <i>' + esc(c.x) + ' / ' + esc(c.y) + '</i></span>');
   let vars = '';
   if (!c.bonus && (c.variants || []).length) {
@@ -671,7 +831,9 @@ function cityCard(c) {
       '<div class="num ' + tierClass(c.tier) + '">' + esc(c._no) + '</div>' +
       '<div class="hdr">' +
         '<div class="name">' + esc(c.name) + '</div>' +
-        '<div class="sub">' + (c.exact ? 'бонус сверен со скриншотом' : 'бонус не сверен') + '</div>' +
+        '<div class="sub">' +
+          (c.level ? 'уровень ' + esc(c.level) + ' · ' : '') +
+          (c.exact ? 'бонус сверен со скриншотом' : 'бонус не сверен') + '</div>' +
       '</div>' +
       '<div class="tier">тир ' + esc(c.tier) + '</div>' +
     '</div>' + bonus + vars +
@@ -705,15 +867,18 @@ function renderCities() {
 function excCard(e) {
   const sel = SEL && SEL.kind === 'exc' && SEL.no === e._no ? ' sel' : '';
   const facts = [];
-  if (e.coal != null) facts.push('<span>уголь <i>' + esc(fmtNum(e.coal)) + '</i></span>');
-  if (e.crystal != null) facts.push('<span>кристаллы <i>' + esc(fmtNum(e.crystal)) + '</i></span>');
+  if (e.coal != null) facts.push('<span>уголь <i>' + esc(fmtNum(e.coal)) + ' / ч</i></span>');
+  if (e.crystal != null) {
+    facts.push('<span>огненный кристалл <i>' + esc(fmtNum(e.crystal)) + ' / ч</i></span>');
+  }
   if (e.cells != null) facts.push('<span>ячеек <i>' + esc(e.cells) + '</i></span>');
   facts.push('<span>координаты <i>' + esc(e.x) + ' / ' + esc(e.y) + '</i></span>');
   return '<button class="item' + sel + '" data-kind="exc" data-no="' + e._no +
     '" data-x="' + esc(e.x) + '" data-y="' + esc(e.y) + '">' +
     '<div class="top">' +
       '<div class="num tx">' + esc(e._no) + '</div>' +
-      '<div class="hdr"><div class="name">Раскопка ' + esc(e._no) + '</div></div>' +
+      '<div class="hdr"><div class="name">' +
+        esc(e.name || 'Раскопки цитадели') + ' · ' + esc(e._no) + '</div></div>' +
     '</div>' +
     (e.bonus ? '<div class="bonus">' + esc(e.bonus) + '</div>' : '') +
     '<div class="facts">' + facts.join('') + '</div>' +
@@ -937,73 +1102,139 @@ const TILE_BG = '#dfe6f2';        // обычная плитка
 const TILE_BG_HUB = '#c9cfdb';    // плитка штаба — залита серым
 
 function tileSize() {
-  // Размер плитки по умолчанию. 150 px — не случайное число: самое
-  // длинное название «Гарнизонная казарма» при шрифте 11 px занимает
-  // около 118 px, и вместе с бейджем уровня (23 px) и отступами это
-  // ровно 150. Меньше — и названия превращаются в «Гарнизонная ка…».
+  // Размер плитки по умолчанию — «вся карта в окне».
+  //
+  // ЧТО БЫЛО НЕ ТАК. Прошлая версия держала минимум 168 px и открывала
+  // карту на штабе. При сетке 13×13 (а скан ошибочно считал её 13×6)
+  // это давало 2210 px по стороне: в окно влезали четыре кольца из
+  // шести, и внешнее кольцо — «Деревня» уровня 1 — не было видно
+  // НИ С ОДНОЙ СТОРОНЫ. Пользователь видел карту, начинающуюся со
+  // второго уровня.
+  //
+  // Теперь по умолчанию вписывается ВСЯ сетка: пусть плитка мелкая, зато
+  // карта видна целиком, как на карте мира в игре. Кто хочет подробностей
+  // — приближает колесом, кнопками или щипком, и тогда появляются
+  // названия. Приближать НЕ запрещено, а вот «показать всё» должно
+  // работать с первого взгляда.
   const cv = $('cv');
-  const w = cv ? cv.clientWidth : 900;
-  return w < 600 ? 120 : 170;
+  if (!cv || !cv.clientWidth) return 64;
+  const L = tileLayout();
+  if (!L) return 64;
+  return Math.max(8, tileFitSize(L, cv.clientWidth, cv.clientHeight));
+}
+
+// Размер, при котором сетка целиком влезает в окно.
+function tileFitSize(L, W, H) {
+  const pad = 8;
+  const fitW = (W - pad * 2) / Math.max(1, L.cols);
+  const fitH = (H - pad * 2) / Math.max(1, L.rows);
+  return Math.min(fitW, fitH);
 }
 
 function tileLayout() {
-  // Позиции всех плиток на экране. Берём ГОТОВЫЕ клетки из данных
-  // (cells), а не досчитываем: уровни раскопок считает build_json по
-  // кольцам, и второй расчёт в браузере мог бы с ним разойтись.
-  const cells = (DATA && DATA.cells) || [];
+  // Сетка плиток. Источник — КАТАЛОГ (13×13 из скриншотов), если он
+  // загружен; иначе клетки скана (там только 6 средних рядов).
+  //
+  // Почему каталог главнее: скан не различает «Деревню» уровня 1 и
+  // «Мельничное поместье» уровня 2 — у них один тип объекта в пакете, —
+  // и не видит внешнее кольцо вовсе. Каталог знает и то, и другое,
+  // потому что снят с карточек, где название написано словами.
+  const cells = TILE_CELLS();
   if (!cells.length) return null;
   const xs = [...new Set(cells.map(c => c.x))].sort((a, b) => a - b);
   const ys = [...new Set(cells.map(c => c.y))].sort((a, b) => a - b);
   const ix = new Map(xs.map((v, i) => [v, i]));
   const iy = new Map(ys.map((v, i) => [v, i]));
-  return {cells, xs, ys, ix, iy};
+  return {
+    cells, xs, ys, ix, iy,
+    cols: Math.max(xs.length, 1),
+    rows: Math.max(ys.length, 1),
+    minX: xs[0], maxX: xs[xs.length - 1],
+    minY: ys[0], maxY: ys[ys.length - 1],
+  };
 }
 
-function tileFit() {
+// Клетки для плиточного вида. Каталог → готовые клетки; без каталога —
+// то, что успел увидеть скан (с честной пометкой, что рядов меньше).
+function TILE_CELLS() {
+  if (Array.isArray(window._TILES) && window._TILES.length) return window._TILES;
+  const cat = (CAT && Array.isArray(CAT.cells)) ? CAT.cells : null;
+  if (cat && cat.length) {
+    const out = cat.map(c => ({
+      x: c.x, y: c.y,
+      kind: c.kind === 'excavation' ? 'excavation'
+          : (c.kind === 'king_city' ? 'king_city' : 'bonus_city'),
+      type: c.kind,
+      level: c.level, name: c.name, bonus: c.bonus,
+      crystal_h: c.crystal_h, coal_h: c.coal_h,
+      hp: c.hp, garrison: c.garrison, ring: c.ring,
+    }));
+    // Штаб в каталоге не снят (его карточку не присылали), но его клетка
+    // пустая ровно в центре — и без неё карта теряет главный ориентир.
+    const g = (CAT.grid || {});
+    if (g.x0 != null && g.cols) {
+      const hx = g.x0 + Math.floor(g.cols / 2) * (g.step_x || 75);
+      const hy = g.y0 + Math.floor(g.rows / 2) * (g.step_y || 75);
+      if (!out.some(c => c.x === hx && c.y === hy)) {
+        out.push({x: hx, y: hy, kind: 'king_city', type: 'king_city',
+                  level: 7, name: 'Королевский город', level_name: 'Замерзший Королевский город'});
+      }
+    }
+    return out;
+  }
+  return (DATA && DATA.cells) || [];
+}
+
+// Границы масштаба плитки.
+//
+// Нижняя — «вся сетка в окне»: мельче нет смысла, карта перестанет
+// помещаться и появится пустое поле вокруг. Верхняя — 260 px: крупнее
+// на экран влезает меньше двух плиток, и теряется сама карта.
+function clampTileSize(sz) {
+  const L = tileLayout();
+  const cv = $('cv');
+  let lo = 6;
+  if (L && cv && cv.clientWidth) {
+    lo = Math.min(tileFitSize(L, cv.clientWidth, cv.clientHeight), 90);
+  }
+  return Math.max(lo, Math.min(260, sz));
+}
+
+// Не даём утащить сетку за пределы окна так, что её не вернуть.
+// Если сетка меньше окна — держим её по центру.
+function clampTilePan() {
+  const L = tileLayout();
+  const cv = $('cv');
+  if (!L || !cv) return;
+  const W = cv.clientWidth, H = cv.clientHeight;
+  const gw = TILE.s * L.cols, gh = TILE.s * L.rows;
+  if (gw <= W) TILE.px = (W - gw) / 2;
+  else TILE.px = Math.min(0, Math.max(W - gw, TILE.px));
+  if (gh <= H) TILE.py = (H - gh) / 2;
+  else TILE.py = Math.min(0, Math.max(H - gh, TILE.py));
+}
+
+function tileFit(opts) {
+  // Вписать сетку в окно. opts.center === false — не центрировать на
+  // штабе (нужно после «показать всё», где важен весь прямоугольник).
   const L = tileLayout();
   const cv = $('cv');
   if (!L || !cv || !cv.clientWidth) return;
   const W = cv.clientWidth, H = cv.clientHeight;
-  const pad = 10;
-  // Считаем, сколько дал бы «вписать всё в экран».
-  const fitW = (W - pad * 2) / L.xs.length;
-  const fitH = (H - pad * 2) / L.ys.length;
-  const fit = Math.min(fitW, fitH);
-
-  // ВАЖНО: не сжимаем плитку ниже читаемого минимума.
-  //
-  // Первая версия честно вписывала всю сетку 13×6 в экран — и на
-  // 1440 px плитка получалась 74 px. В таком размере НЕ ВИДНО НАЗВАНИЯ
-  // постройки: белая плашка либо не рисуется, либо в неё влезает
-  // «Мельни…» из четырёх букв. А название — половина смысла плитки
-  // (на скриншотах игры именно оно главное после уровня).
-  //
-  // Поэтому ниже порога плитка держится на минимуме, а сетка становится
-  // ШИРЕ экрана: её тянут мышью или пальцем — ровно как карту в игре.
-  //
-  // Минимум разный для телефона и компьютера. На 390 px экране плитка
-  // 168 px даёт всего две колонки и третья обрезана — верёвка плиток без
-  // края. 120 px даёт три колонки с полями и целым названием у коротких
-  // («Зал совета», «Мельничное…»), а длинные ужимаются шрифтом.
-  const MIN_READABLE = W < 600 ? 120 : 168;
-  const s0 = tileSize();
-  TILE.s = Math.max(MIN_READABLE, Math.min(s0, Math.floor(fit))) ;
-  // Если сетка больше экрана — начинаем с левого верхнего угла с отступом,
-  // иначе — центрируем.
-  const gw = TILE.s * L.xs.length, gh = TILE.s * L.ys.length;
-  TILE.px = gw <= W ? (W - gw) / 2 : pad;
-  TILE.py = gh <= H ? (H - gh) / 2 : pad;
+  TILE.s = tileFitSize(L, W, H);
+  TILE.fitS = TILE.s;
+  const gw = TILE.s * L.cols, gh = TILE.s * L.rows;
+  TILE.px = (W - gw) / 2;
+  TILE.py = (H - gh) / 2;
 }
 
-// Ставим штаб в середину экрана. Если штаба в данных нет — остаётся
-// левый верхний угол (tileFit уже так и сделал).
-//
-// ВАЖНО ПРО РАЗМЕРЫ: всё это в координатах КАНВАСА, а не страницы.
-// Канвас ограничен своим контейнером (ширина экрана), и менять его
-// размер из JS нельзя — первая попытка задать плиточному режиму
-// отдельную высоту через CSS дала горизонтальный скролл на телефоне:
-// документ стал шире окна. Поэтому здесь только сдвиг сетки, а размер
-// плитки задаёт tileFit.
+// Показать карту целиком — кнопка «⤢» и стартовое положение.
+function tileShowAll() {
+  tileFit();
+  draw();
+}
+
+// Центр на штабе. Нужен при возврате из «показать всё» в подробный вид.
 function tileCenterHub() {
   const L = tileLayout();
   const cv = $('cv');
@@ -1052,13 +1283,30 @@ function allyAt(x, y) {
 // низкая кровля, у цитаделей — ступенчатые ярусы со шпилем, у раскопок —
 // развалины без крыши. По одному силуэту уже видно, что перед тобой.
 function drawBuilding(g, cx, cy, w, level, kind) {
-  const base = Math.min(w * 0.52, 62);
+  // СХЕМАТИЧНОЕ здание, не ассет игры. В пакете нет ни картинок, ни
+  // изометрии — только координаты и тип. Силуэт строится по уровню:
+  // чем выше уровень, тем больше ярусов. По силуэту видно, что перед
+  // тобой, даже когда подпись не помещается.
+  const base = Math.min(w * 0.56, 74);
   const h = base * 0.46;
   g.save();
   g.translate(cx, cy);
-  const fill = '#eef1f6';
-  const side = '#d3d9e4';       // боковая грань — темнее верхней
-  const edge = '#98a2b4';
+  const edge = '#8d97a8';
+
+  // ПАЛИТРА ПО УРОВНЮ — как на кадрах игры: деревня соломенная, поместье
+  // с зеленью, казарма каменная, цитадели холодные синие, зал совета
+  // тёплый, королевская цитадель синяя с золотом. Это не ассеты, а цвета.
+  const PAL = {
+    1: {roof: '#b98a4e', wall: '#e8d9bd', side: '#cdb894'},
+    2: {roof: '#8a6a3f', wall: '#e6e0cc', side: '#c9c2a8'},
+    3: {roof: '#8f9aa8', wall: '#e7ebf1', side: '#c6ccd6'},
+    4: {roof: '#7f95b5', wall: '#e3ebf5', side: '#bfcbdb'},
+    5: {roof: '#b9a06a', wall: '#f0ead9', side: '#d3cbb4'},
+    6: {roof: '#6f86ad', wall: '#e8eef8', side: '#c2cee0'},
+    7: {roof: '#7d8797', wall: '#dfe3ea', side: '#bec5d1'},
+  };
+  const pal = PAL[level] || PAL[3];
+  const fill = pal.wall, side = pal.side;
 
   // ── основание: изометрический ромб ──
   g.beginPath();
@@ -1070,10 +1318,9 @@ function drawBuilding(g, cx, cy, w, level, kind) {
   g.fillStyle = '#dde3ed'; g.fill();
   g.strokeStyle = edge; g.lineWidth = 1; g.stroke();
 
-  // Объёмный блок: верхняя площадка + две видимые грани.
-  function block(bw, bh, y0) {
+  // Объёмный блок: две видимые грани + верхняя площадка.
+  function block(bw, bh, y0, top) {
     const hw = bw / 2, hh = bw * 0.26;
-    // левая грань
     g.beginPath();
     g.moveTo(-hw, y0);
     g.lineTo(0, y0 + hh);
@@ -1081,51 +1328,63 @@ function drawBuilding(g, cx, cy, w, level, kind) {
     g.lineTo(-hw, y0 - bh);
     g.closePath();
     g.fillStyle = side; g.fill(); g.strokeStyle = edge; g.stroke();
-    // правая грань
     g.beginPath();
     g.moveTo(hw, y0);
     g.lineTo(0, y0 + hh);
     g.lineTo(0, y0 + hh - bh);
     g.lineTo(hw, y0 - bh);
     g.closePath();
-    g.fillStyle = '#e4e9f1'; g.fill(); g.strokeStyle = edge; g.stroke();
-    // верх
+    g.fillStyle = fill; g.fill(); g.strokeStyle = edge; g.stroke();
     g.beginPath();
     g.moveTo(0, y0 - bh - hh);
     g.lineTo(hw, y0 - bh);
     g.lineTo(0, y0 - bh + hh);
     g.lineTo(-hw, y0 - bh);
     g.closePath();
-    g.fillStyle = fill; g.fill(); g.strokeStyle = edge; g.stroke();
+    g.fillStyle = top || pal.roof; g.fill();
+    g.strokeStyle = edge; g.stroke();
   }
 
   if (kind === 'excavation') {
-    // Раскопки: несколько низких срубов без крыши — как на кадрах.
-    block(base * 0.34, base * 0.20, -h * 0.05);
-    block(base * 0.26, base * 0.15, h * 0.18);
-    g.translate(-base * 0.22, -h * 0.10);
-    block(base * 0.20, base * 0.13, 0);
+    // РАСКОПКИ: низкий сруб без крыши и пара брёвен рядом — как на кадрах.
+    block(base * 0.36, base * 0.18, -h * 0.02, '#9a8358');
+    block(base * 0.24, base * 0.12, h * 0.20, '#8c7550');
+    g.translate(-base * 0.24, -h * 0.06);
+    block(base * 0.18, base * 0.10, 0, '#8c7550');
     g.restore();
     return;
   }
 
-  // Ярусы: у 2 — один, у 6 — три со шпилем. Уровень читается силуэтом
-  // даже когда подпись скрыта.
-  const tiers = Math.max(1, Math.min(3, (level || 1) - 1));
-  let yb = -h * 0.05;
+  if (kind === 'furnace') {
+    // ПЕЧЬ АЛЬЯНСА: круглое основание и труба с огнём — у всех Lv.1.
+    g.beginPath();
+    g.ellipse(0, h * 0.06, base * 0.30, base * 0.15, 0, 0, Math.PI * 2);
+    g.fillStyle = '#5b6270'; g.fill();
+    g.strokeStyle = '#3f4653'; g.stroke();
+    block(base * 0.28, base * 0.34, 0, '#6b7280');
+    // огонь
+    g.beginPath();
+    g.arc(0, -base * 0.40, base * 0.07, 0, Math.PI * 2);
+    g.fillStyle = '#f97316'; g.fill();
+    g.restore();
+    return;
+  }
+
+  // ГОРОД: ярусы по уровню. У 1 — один низкий, у 6 — три со шпилем.
+  const tiers = Math.max(1, Math.min(3, level || 1));
+  let yb = -h * 0.02;
   for (let i = 0; i < tiers; i++) {
-    const k = 1 - i * 0.26;
-    block(base * 0.62 * k, base * 0.26 * k, yb);
-    yb -= base * 0.22 * k + base * 0.02;
+    const k = 1 - i * 0.24;
+    block(base * 0.64 * k, base * 0.24 * k, yb, i === 0 ? pal.roof : null);
+    yb -= base * 0.20 * k + base * 0.03;
   }
   if ((level || 0) >= 5) {
-    // шпиль
     g.beginPath();
-    g.moveTo(0, yb - base * 0.30);
-    g.lineTo(base * 0.10, yb);
-    g.lineTo(-base * 0.10, yb);
+    g.moveTo(0, yb - base * 0.28);
+    g.lineTo(base * 0.11, yb);
+    g.lineTo(-base * 0.11, yb);
     g.closePath();
-    g.fillStyle = fill; g.fill(); g.strokeStyle = edge; g.stroke();
+    g.fillStyle = pal.roof; g.fill(); g.strokeStyle = edge; g.stroke();
   }
   g.restore();
 }
@@ -1135,9 +1394,9 @@ function drawTiles(g, W, H) {
   // со звёздами и ромбами уже не нужна.
   const L = tileLayout();
   if (!L) {
-    // СТАРЫЕ ДАННЫЕ. Плитки появились в v31.514, а data.json на сайте
-    // мог остаться от прошлой версии. Без этого сообщения кнопка
-    // «плитки» просто не делала бы ничего — выглядела бы сломанной.
+    // НЕТ КЛЕТОК — нет и плиток. Такое бывает, если на хостинге лежит
+    // только data.json, а catalog.json не опубликован: скан видит шесть
+    // средних рядов, и без каталога внешнее кольцо «Деревни» потеряется.
     const cv = $('cv');
     if (cv) {
       g.fillStyle = '#eef2f8';
@@ -1148,75 +1407,98 @@ function drawTiles(g, W, H) {
       g.fillText('В этих данных нет плиток', W / 2, H / 2 - 26);
       g.font = '400 13px -apple-system,Segoe UI,sans-serif';
       g.fillStyle = '#7a8494';
-      g.fillText('Плитки появились в версии v31.514.', W / 2, H / 2 + 2);
-      g.fillText('Нужен новый скан с публикацией:', W / 2, H / 2 + 22);
-      g.fillStyle = '#2d6cdf';
-      g.fillText('publish_map.bat', W / 2, H / 2 + 42);
+      g.fillText('Нужен файл catalog.json рядом со страницей', W / 2, H / 2 + 2);
+      g.fillText('и скан карты с публикацией (publish_map.bat).', W / 2, H / 2 + 22);
       g.fillStyle = '#7a8494';
       g.fillText('А пока нажмите «плитки» ещё раз — откроется схема.',
-                 W / 2, H / 2 + 66);
+                 W / 2, H / 2 + 52);
       g.textAlign = 'start';
     }
     return true;
   }
-  // Легенда слоёв и подписи «Слои карты» относятся к СХЕМЕ: в плитках
-  // слои неотключаемые (клетка либо есть, либо нет) — и висеть поверх
-  // карты ей незачем.
+  // Легенда слоёв относится к СХЕМЕ: в плитках нет слоёв, клетка либо
+  // есть, либо нет. Кнопки зума, наоборот, теперь НУЖНЫ — раньше они
+  // здесь прятались, и в плитках нельзя было ни приблизить, ни отдалить.
   const lg = $('legend');
   if (lg) lg.style.visibility = 'hidden';
-  // Кнопки зума тоже убираем: в плитках они стоят в углу и закрывают
-  // две нижние плитки с названиями. Размер плитки меняется колесом и
-  // перетаскиванием — кнопки там лишние.
-  document.querySelectorAll('.zoom').forEach(z => { z.style.visibility = 'hidden'; });
-  // СЕТКУ НЕ ПЕРЕСЧИТЫВАЕМ НА КАЖДОМ КАДРЕ.
-  //
-  // Раньше здесь стоял tileFit(). А tileFit() заново выставляет TILE.px/
-  // TILE.py в центр или в угол — то есть КАЖДЫЙ draw() откатывал только
-  // что сделанную панораму. Перетаскивание карты не работало вовсе:
-  // тащишь мышью, а сетка стоит. Теперь подгонка размеров — только при
-  // открытии, смене размера окна и кнопке «вся карта».
+  document.querySelectorAll('.zoom').forEach(z => { z.style.visibility = ''; });
+
   if (!TILE.s) tileFit();
   const s = TILE.s;
   const cells = L.cells;
-  const narrow = s < 118;
-  const fsName = Math.max(10, Math.round(s * 0.075));
-  const fsBadge = Math.max(11, Math.round(s * 0.095));
-  const fsAlly = Math.max(10, Math.round(s * 0.09));
+  // Порогов ЧЕТЫРЕ, и они про РАЗМЕР, а не про устройство: на телефоне
+  // плитка мелкая, и рисовать на ней название бессмысленно — оно
+  // превратится в кашу. Тогда остаётся цвет и номер уровня, а название
+  // человек увидит в карточке по нажатию.
+  // Название рисуется с 56 px. При «вся карта» на ноутбуке плитка ~63 px,
+  // то есть название уже видно; на телефоне плитка ~26 px — там остаётся
+  // только номер уровня, а название человек читает в карточке.
+  const showName = s >= 56;
+  const showBadge = s >= 22;
+  const showAlly = s >= 84;
+  const fsName = Math.max(8, Math.round(s * 0.085));
+  const fsBadge = Math.max(8, Math.round(s * 0.105));
 
-  // фон под сеткой
-  g.fillStyle = '#cdd6e4';
+  // Фон под сеткой. Не ровный серый, а «снежное поле», чтобы карта
+  // читалась как карта, а не как таблица.
+  g.fillStyle = '#e9eef6';
   g.fillRect(0, 0, W, H);
 
+  // ПУСТЫЕ КЛЕТКИ. Объекты стоят в шахматном порядке, и без заливки
+  // промежутков карта выглядела как рассыпанные по фону домики, а не
+  // как поле. Светлая клетка на промежутке собирает сетку в одно
+  // полотно — как в игре.
+  const left0 = TILE.px, top0 = TILE.py;
+  const gwAll = TILE.s * L.cols, ghAll = TILE.s * L.rows;
+  g.fillStyle = '#dfe7f2';
+  g.fillRect(left0, top0, gwAll, ghAll);
+  g.strokeStyle = 'rgba(255,255,255,0.75)';
+  g.lineWidth = 1;
+  for (let cxi = 0; cxi <= L.cols; cxi++) {
+    const gx = left0 + cxi * TILE.s;
+    g.beginPath(); g.moveTo(gx, top0); g.lineTo(gx, top0 + ghAll); g.stroke();
+  }
+  for (let cyi = 0; cyi <= L.rows; cyi++) {
+    const gy = top0 + cyi * TILE.s;
+    g.beginPath(); g.moveTo(left0, gy); g.lineTo(left0 + gwAll, gy); g.stroke();
+  }
+
+  // ── КЛЕТКИ ─────────────────────────────────────────────────────────────
   for (const c of cells) {
     const p = tileScreen(c.x, c.y);
     if (!p) continue;
     const [tx, ty] = p;
     const isHub = c.kind === 'king_city';
-    const sel = SEL && SEL.kind === kindOf(c) && selNo(c) === SEL.no;
+    const isExc = c.kind === 'excavation';
+    const sel = SEL && SEL.x === c.x && SEL.y === c.y;
 
-    // ── плитка ──
-    g.fillStyle = isHub ? TILE_BG_HUB : TILE_BG;
+    // заливка по уровню — как кольца в игре
+    g.fillStyle = isHub ? TILE_BG_HUB
+      : isExc ? '#eef0f7'
+      : (LEVEL_BG[c.level] || TILE_BG);
     g.fillRect(tx + 1, ty + 1, s - 2, s - 2);
-    g.strokeStyle = '#b6c0d0';
+
+    g.strokeStyle = '#cbd4e1';
     g.lineWidth = 1;
     g.strokeRect(tx + 0.5, ty + 0.5, s - 1, s - 1);
+
     if (sel) {
       g.strokeStyle = '#2563eb';
-      g.lineWidth = 3;
-      g.strokeRect(tx + 2, ty + 2, s - 4, s - 4);
+      g.lineWidth = Math.max(2, s * 0.035);
+      g.strokeRect(tx + 1.5, ty + 1.5, s - 3, s - 3);
     }
 
     // ── здание по центру ──
-    drawBuilding(g, tx + s / 2, ty + s * 0.56, s, c.level, c.kind);
+    drawBuilding(g, tx + s / 2, ty + s * 0.57, s, c.level, c.kind);
 
-    // ── оранжевый бейдж уровня (левый верхний угол) ──
-    if (c.level != null) {
-      const bw = Math.max(14, Math.round(s * 0.15));
-      const bh = Math.max(15, Math.round(s * 0.155));
-      const bx = tx + Math.max(4, s * 0.035);
-      const by = ty + Math.max(4, s * 0.035);
+    // ── бейдж уровня ──
+    if (c.level != null && showBadge) {
+      const bw = Math.max(13, Math.round(s * 0.17));
+      const bh = Math.max(13, Math.round(s * 0.165));
+      const bx = tx + Math.max(2, s * 0.03);
+      const by = ty + Math.max(2, s * 0.03);
+      const r = Math.max(2, s * 0.03);
       g.beginPath();
-      const r = 3;
       g.moveTo(bx + r, by);
       g.lineTo(bx + bw, by);
       g.lineTo(bx + bw, by + bh - r);
@@ -1233,81 +1515,159 @@ function drawTiles(g, W, H) {
       g.textAlign = 'start'; g.textBaseline = 'alphabetic';
     }
 
-    // ── белая плашка с названием (справа от бейджа) ──
-    const name = c.name || '';
-    if (name && s >= 96) {
-      const padX = Math.max(4, s * 0.04);
-      const plH = Math.max(13, Math.round(s * 0.135));
-      const left = tx + (c.level != null ? Math.max(4, s * 0.035) + Math.max(14, Math.round(s * 0.15)) + 3 : padX);
-      const maxW = tx + s - padX - left;
-      if (maxW > 16) {
-        let label = name;
-        // АВТОПОДБОР ШРИФТА. Названия бывают длинные («Гарнизонная
-        // казарма», «Раскопки цитадели»), а место справа от бейджа
-        // фиксировано. Вместо того чтобы резать до «Гарнизо…»,
-        // сначала пробуем ужать шрифт на 1–2 пункта: так название
-        // остаётся целым, а читаемость почти не страдает.
-        let fsz = fsName;
-        for (let tryFs = fsName; tryFs >= fsName - 3; tryFs--) {
-          fsz = tryFs;
-          g.font = '600 ' + tryFs + 'px -apple-system,Segoe UI,sans-serif';
-          if (g.measureText(label).width <= maxW - 8) break;
-        }
-        g.font = '600 ' + fsz + 'px -apple-system,Segoe UI,sans-serif';
-        // Обрезаем по фактической ширине, а не по числу символов.
-        if (g.measureText(label).width > maxW - 8) {
-          while (label.length > 2 &&
-                 g.measureText(label + '…').width > maxW - 8) {
-            label = label.slice(0, -1);
-          }
-          label += '…';
-        }
-        const wLabel = Math.min(maxW, g.measureText(label).width + 8);
-        const py = ty + Math.max(4, s * 0.035);
-        g.fillStyle = 'rgba(255,255,255,0.94)';
-        g.beginPath();
-        g.moveTo(left + 4, py);
-        g.lineTo(left + wLabel, py);
-        g.lineTo(left + wLabel, py + plH - 3);
-        g.lineTo(left + wLabel - 3, py + plH);
-        g.lineTo(left, py + plH);
-        g.lineTo(left, py + 4);
-        g.closePath();
-        g.fill();
-        g.fillStyle = '#3d4553';
-        g.font = '600 ' + fsz + 'px -apple-system,Segoe UI,sans-serif';
-        g.textBaseline = 'middle';
-        g.fillText(label, left + 4, py + plH / 2 + 0.5);
-        g.textBaseline = 'alphabetic';
+    // ── название ──
+    if (showName && c.name) {
+      let label = shortName(c.name);
+      const padX = Math.max(2, s * 0.03);
+      const plH = Math.max(11, Math.round(s * 0.125));
+      const left = tx + padX;
+      const maxW = s - padX * 2;
+      let fsz = fsName;
+      for (let f = fsName; f >= Math.max(7, fsName - 3); f--) {
+        fsz = f;
+        g.font = '600 ' + f + 'px -apple-system,Segoe UI,sans-serif';
+        if (g.measureText(label).width <= maxW - 6) break;
       }
-    }
-
-    // ── подпись альянса внизу ──
-    const tag = isHub ? (allyAt(c.x, c.y) || null) : null;
-    const ally = tag || (isHub ? 'штаб' : null);
-    if (ally && s >= 88) {
-      g.font = '700 ' + fsAlly + 'px -apple-system,Segoe UI,sans-serif';
-      const aw = g.measureText(ally).width;
-      const ax = tx + s / 2, ay = ty + s - Math.max(9, s * 0.075);
-      g.fillStyle = 'rgba(40,44,52,0.78)';
-      g.beginPath();
-      const bx2 = ax - aw / 2 - 4, bh2 = fsAlly + 5;
-      g.rect(bx2, ay - bh2 / 2, aw + 8, bh2);
-      g.fill();
-      g.fillStyle = '#fff';
+      g.font = '600 ' + fsz + 'px -apple-system,Segoe UI,sans-serif';
+      if (g.measureText(label).width > maxW - 6) {
+        while (label.length > 2 &&
+               g.measureText(label + '…').width > maxW - 6) {
+          label = label.slice(0, -1);
+        }
+        label += '…';
+      }
+      const wLabel = Math.min(maxW, g.measureText(label).width + 6);
+      const py = ty + s - plH - Math.max(2, s * 0.02);
+      g.fillStyle = 'rgba(255,255,255,0.93)';
+      g.fillRect(tx + (s - wLabel) / 2, py, wLabel, plH);
+      g.fillStyle = '#37414f';
+      g.font = '600 ' + fsz + 'px -apple-system,Segoe UI,sans-serif';
       g.textAlign = 'center'; g.textBaseline = 'middle';
-      g.fillText(ally, ax, ay + 0.5);
+      g.fillText(label, tx + s / 2, py + plH / 2 + 0.5);
       g.textAlign = 'start'; g.textBaseline = 'alphabetic';
     }
 
-    // В хит-тест кладём ВСЮ плитку, а не точку: попасть в квадрат
-    // 100×100 пальцем легко, а в кружок 8 px — нет.
-    const k = kindOf(c);
-    MARS.push({kind: k, no: selNo(c), x: tx + s / 2, y: ty + s / 2,
-               r: s / 2 * 0.82, ref: c, tile: true,
+    // ── тег альянса ──
+    if (showAlly && c.alliance_tag) {
+      const t = c.alliance_tag;
+      g.font = '700 ' + Math.max(8, Math.round(s * 0.085)) +
+        'px -apple-system,Segoe UI,sans-serif';
+      const aw = g.measureText(t).width;
+      const ay = ty + Math.max(8, s * 0.07);
+      g.fillStyle = 'rgba(40,44,52,0.8)';
+      g.fillRect(tx + s / 2 - aw / 2 - 3, ay - 6, aw + 6, 13);
+      g.fillStyle = '#fff';
+      g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillText(t, tx + s / 2, ay + 0.5);
+      g.textAlign = 'start'; g.textBaseline = 'alphabetic';
+    }
+
+    // Вся плитка — одна кнопка: пальцем попасть в квадрат легко.
+    MARS.push({kind: isHub ? 'hub' : (isExc ? 'exc' : 'city'),
+               no: null, x: tx + s / 2, y: ty + s / 2,
+               r: s / 2 * 0.9, ref: c, tile: true,
                box: [tx, ty, s, s]});
   }
+
+  // ── ФИШКИ ПЕЧЕЙ ────────────────────────────────────────────────────────
+  // Печи стоят ВНЕ сетки городов (свои координаты, ближе к краю карты),
+  // поэтому на плитках их нет — но найти печь на карте важнее, чем
+  // аккуратный прямоугольник. Рисуем их отдельными цветными фишками
+  // поверх, у каждого альянса свой цвет: по цвету сразу видно, где чьи
+  // владения, и не нужно наводить курсор на каждую.
+  const furns = (CAT && CAT.furnaces) || (DATA && DATA.furnaces) || [];
+  if (furns.length) {
+    const kx = (L.maxX - L.minX) / Math.max(1, L.cols - 1);
+    const ky = (L.maxY - L.minY) / Math.max(1, L.rows - 1);
+    const R = Math.max(6, s * 0.20);
+    for (const f of furns) {
+      const fx = tileScreenX(f.x, L, kx, s);
+      const fy = tileScreenY(f.y, L, ky, s);
+      if (fx == null || fy == null) continue;
+      const cx = fx + s / 2, cy = fy + s / 2;
+      const tag = f.tag || f.alliance || '';
+      const col = FURN_COLOR(tag);
+      const sel = SEL && SEL.kind === 'furn' && SEL.furn === tag + f.x + '-' + f.y;
+
+      // Плавник: треугольник вниз, чтобы фишка читалась как метка на
+      // карте, а не как ещё одна плитка.
+      g.beginPath();
+      g.arc(cx, cy, R, 0, Math.PI * 2);
+      g.fillStyle = col; g.fill();
+      g.lineWidth = sel ? 3 : 1.5;
+      g.strokeStyle = sel ? '#1d4ed8' : 'rgba(255,255,255,0.9)';
+      g.stroke();
+
+      // огонёк внутри
+      g.beginPath();
+      g.arc(cx, cy, R * 0.34, 0, Math.PI * 2);
+      g.fillStyle = '#fff3d6'; g.fill();
+
+      // подпись тега — только когда плитка достаточно крупная
+      if (s >= 52 && tag) {
+        g.font = '700 ' + Math.max(7, Math.round(s * 0.075)) +
+          'px -apple-system,Segoe UI,sans-serif';
+        const aw = g.measureText(tag).width;
+        g.fillStyle = 'rgba(30,34,42,0.82)';
+        g.fillRect(cx - aw / 2 - 3, cy + R + 1, aw + 6, 12);
+        g.fillStyle = '#fff';
+        g.textAlign = 'center'; g.textBaseline = 'middle';
+        g.fillText(tag, cx, cy + R + 7.5);
+        g.textAlign = 'start'; g.textBaseline = 'alphabetic';
+      }
+
+      MARS.push({kind: 'furn', no: null, x: cx, y: cy, r: R + 4,
+                 ref: f, tile: true, furnTag: tag,
+                 box: [cx - R, cy - R, R * 2, R * 2]});
+    }
+  }
   return true;
+}
+
+// Короткое имя для плитки. Полные названия («Гарнизонная казарма»,
+// «Королевская цитадель») в клетку 60 px не влезают, и обрезка «Гарнизон…»
+// читается хуже, чем осмысленное короткое слово.
+const SHORT = {
+  'Деревня': 'Деревня',
+  'Мельничное поместье': 'Поместье',
+  'Гарнизонная казарма': 'Казарма',
+  'Городская цитадель': 'Цитадель',
+  'Зал совета': 'Зал',
+  'Королевская цитадель': 'Кор. цит.',
+  'Раскопки цитадели': 'Раскопки',
+  'Королевский город': 'Штаб',
+};
+function shortName(n) { return SHORT[n] || n; }
+
+// Заливка клетки по уровню — кольца в игре отличаются оттенком.
+const LEVEL_BG = {
+  1: '#f2ece0',   // деревня — солома
+  2: '#eaf1e6',   // поместье — зелень
+  3: '#e8edf4',   // казарма — камень
+  4: '#e6ecf7',   // городская цитадель
+  5: '#f4efe4',   // зал совета
+  6: '#e4eaf6',   // королевская цитадель
+  7: '#c9cfdb',   // штаб
+};
+
+// Цвет фишки печи. Устойчивый: один и тот же тег всегда один цвет,
+// поэтому на карте видно «чья зона», не читая подписей.
+const FURN_PALETTE = ['#0f766e', '#b45309', '#7c3aed', '#be123c', '#0369a1',
+                      '#4d7c0f', '#a21caf', '#c2410c', '#0e7490', '#7e22ce'];
+function FURN_COLOR(tag) {
+  if (!tag) return FURN_PALETTE[0];
+  let h = 0;
+  for (let i = 0; i < tag.length; i++) h = (h * 31 + tag.charCodeAt(i)) >>> 0;
+  return FURN_PALETTE[h % FURN_PALETTE.length];
+}
+
+// Печи стоят вне сетки городов, поэтому их координаты переводятся в
+// экранные по шагу сетки, а не поиском в индексе колонок.
+function tileScreenX(x, L, kx, s) {
+  return TILE.px + ((x - L.minX) / (kx || 1)) * s;
+}
+function tileScreenY(y, L, ky, s) {
+  return TILE.py + ((y - L.minY) / (ky || 1)) * s;
 }
 
 function kindOf(c) {
@@ -1486,7 +1846,11 @@ function hitTest(px, py) {
 }
 
 function selectItem(kind, no, scrollTo) {
-  SEL = {kind, no};
+  // Старый путь: выбор из СПИСКА справа. Здесь номер объекта уже известен.
+  const obj = findObject(kind, no);
+  SEL = obj
+    ? {kind, no, x: obj.x, y: obj.y}
+    : {kind, no};
   const tab = kind === 'city' ? 'cities' : kind === 'exc' ? 'exc' : 'furn';
   if (TAB !== tab) setTab(tab);
   document.querySelectorAll('.item').forEach(el => {
@@ -1495,6 +1859,53 @@ function selectItem(kind, no, scrollTo) {
     if (on && scrollTo) el.scrollIntoView({block: 'nearest', behavior: 'smooth'});
   });
   draw();
+}
+
+// Найти объект по виду и номеру — чтобы выбор из списка подсветил плитку
+// на карте (плитки живут по КООРДИНАТАМ, а не по номерам списка).
+function findObject(kind, no) {
+  const arr = kind === 'city' ? (DATA && DATA.cities)
+            : kind === 'exc' ? (DATA && DATA.excavations)
+            : (DATA && DATA.furnaces);
+  if (!arr) return null;
+  return arr.find(o => Number(o._no) === Number(no)) || null;
+}
+
+// ВЫБОР ОБЪЕКТА НА ПЛИТКЕ. Сюда приходит нажатие на карте: у клетки нет
+// номера списка, зато есть координаты, а у печи — ещё и тег.
+function selectTile(m) {
+  const o = m.ref;
+  if (!o) return;
+  if (m.kind === 'furn') {
+    SEL = {kind: 'furn', furn: (o.tag || o.alliance || '') + o.x + '-' + o.y, x: o.x, y: o.y};
+  } else {
+    SEL = {kind: m.kind, x: o.x, y: o.y};
+  }
+  showPick(m);
+  draw();
+}
+
+// Карточка объекта, открытая нажатием. Живёт ОТДЕЛЬНО от подсказки при
+// наведении: на телефоне наведения нет вовсе, а на компьютере клик —
+// это уже осознанный выбор, и карточка не должна исчезать, когда
+// человек увёл курсор.
+function showPick(m) {
+  const el = $('pick');
+  if (!el) return;
+  el.innerHTML = '<button class="close" title="Закрыть">×</button>' +
+    objectCardHTML(m.ref, m.kind, false);
+  el.style.display = 'block';
+  const b = el.querySelector('.close');
+  if (b) b.addEventListener('click', () => {
+    el.style.display = 'none';
+    SEL = null;
+    draw();
+  });
+}
+
+function hidePick() {
+  const el = $('pick');
+  if (el) el.style.display = 'none';
 }
 
 function centerOn(x, y) {
@@ -1538,47 +1949,104 @@ function bindItems(pane) {
 }
 
 function tooltipHTML(m) {
-  const o = m.ref;
-  if (m.tile) {
-    // ПЛИТОЧНЫЙ РЕЖИМ: карточка та же, но с уровнем и альянсом —
-    // на плитке виден только номер уровня, а хочется знать и название.
-    const lv = o.level != null
-      ? '<div class="k">уровень <b>' + esc(o.level) + '</b>' +
-        (o.level_name ? ' · ' + esc(o.level_name) : '') + '</div>'
-      : '';
-    if (o.kind === 'king_city') {
-      const tag = allyAt(o.x, o.y);
-      return '<div><b>Штаб альянса</b>' + (tag ? ' · [' + esc(tag) + ']' : '') + '</div>' +
-        lv + '<div class="k">' + esc(o.x) + ' / ' + esc(o.y) + '</div>';
+  // Подсказка — это ТА ЖЕ карточка, что открывается по нажатию, только
+  // без кнопок. Один источник текста на оба случая: иначе на наведении
+  // и на клике человек видел бы разные числа.
+  return objectCardHTML(m.ref, m.kind, true);
+}
+
+// КАРТОЧКА ОБЪЕКТА. Одна функция на подсказку, на клик и на список
+// справа — чтобы числа не разъезжались.
+//
+// Что обязательно показать (это и просил пользователь):
+//   город     — название, бонус захвата, огненный кристалл в час,
+//               прочность и гарнизон;
+//   раскопки  — название, бонус захвата, уголь и кристалл в час;
+//   печь      — к какому альянсу относится, прочность, войска, состояние.
+function objectCardHTML(o, kind, compact) {
+  if (!o) return '';
+  const L = [];
+  const num = v => (v == null ? null : fmtNum(v));
+
+  if (kind === 'furn' || o.type === 'furnace' || o.kind === 'furnace') {
+    const tag = o.tag || o.alliance || '';
+    const nm = o.name || o.owner || '';
+    L.push('<div class="oc-name">Печь альянса' +
+      (tag ? ' <span class="oc-tag" style="background:' + FURN_COLOR(tag) + '">' +
+        esc(tag) + '</span>' : '') + '</div>');
+    if (nm) L.push('<div class="oc-sub">' + esc(nm) + '</div>');
+    if (o.hp || o.hp_cur) {
+      L.push('<div class="oc-kv"><span>прочность</span><b>' +
+        esc(o.hp || (fmtNum(o.hp_cur) + ' / 200 000')) + '</b></div>');
     }
-    if (o.kind === 'excavation') {
-      return '<div><b>Раскопки цитадели</b></div>' + lv +
-        (o.bonus ? '<div>' + esc(o.bonus) + '</div>' : '') +
-        '<div class="k">' + esc(o.x) + ' / ' + esc(o.y) + '</div>';
+    if (o.troops != null) {
+      L.push('<div class="oc-kv"><span>войск</span><b>' + esc(o.troops) + '</b></div>');
     }
-    return '<div><b>' + esc(o.name) + '</b></div>' + lv +
-      (o.bonus ? '<div><b>' + esc(o.bonus) + '</b> ✓</div>'
-               : '<div class="k">бонус не подтверждён</div>') +
-      '<div class="k">' + esc(o.x) + ' / ' + esc(o.y) + '</div>';
+    if (o.status) {
+      L.push('<div class="oc-kv"><span>состояние</span><b>' + esc(o.status) + '</b></div>');
+    }
+    L.push(coordLine(o));
+    return '<div class="oc">' + L.join('') + '</div>';
   }
-  if (m.kind === 'city') {
-    const b = o.bonus
-      ? '<div><b>' + esc(o.bonus) + '</b> ✓</div>'
-      : '<div class="k">бонус не подтверждён' +
-        ((o.variants || []).length ? ': ' + esc(o.variants.join(' / ')) : '') + '</div>';
-    return '<div><b>№ ' + esc(o._no) + ' · ' + esc(o.name) + '</b></div>' +
-      '<div class="k">тир ' + esc(o.tier) +
-      (o.hp != null ? ' · прочность ' + esc(fmtNum(o.hp)) : '') + '</div>' + b +
-      '<div class="k">' + esc(o.x) + ' / ' + esc(o.y) + '</div>';
+
+  if (kind === 'hub' || o.kind === 'king_city') {
+    const tag = allyAt(o.x, o.y);
+    L.push('<div class="oc-name">' + esc(o.name || 'Королевский город') + '</div>');
+    L.push('<div class="oc-sub">' + esc(o.level_name || 'Замерзший Королевский город') +
+      ' · уровень 7</div>');
+    if (tag) {
+      L.push('<div class="oc-kv"><span>территория</span><b>[' + esc(tag) + ']</b></div>');
+    }
+    L.push(coordLine(o));
+    return '<div class="oc">' + L.join('') + '</div>';
   }
-  if (m.kind === 'exc') {
-    return '<div><b>№ ' + esc(o._no) + ' · раскопка</b></div>' +
-      (o.bonus ? '<div>' + esc(o.bonus) + '</div>' : '') +
-      '<div class="k">' + esc(o.x) + ' / ' + esc(o.y) + '</div>';
+
+  const isExc = (kind === 'exc' || o.kind === 'excavation' || o.type === 'excavation');
+  // Название — первым делом. Раньше в подсказке стояло «Раскопка №N»,
+  // и по номеру нельзя было понять, что это за объект.
+  L.push('<div class="oc-name">' +
+    esc(o.name || (isExc ? 'Раскопки цитадели' : 'Город')) + '</div>');
+
+  const lvl = (o.level != null)
+    ? 'уровень ' + esc(o.level) : '';
+  const tierTxt = o.tier ? 'тир ' + esc(o.tier) : '';
+  const sub = [lvl, tierTxt].filter(Boolean).join(' · ');
+  if (sub) L.push('<div class="oc-sub">' + sub + '</div>');
+
+  // БОНУС ЗАХВАТА — главное, зачем вообще смотреть город.
+  if (o.bonus) {
+    L.push('<div class="oc-bonus">' + esc(o.bonus) + '</div>');
+  } else {
+    L.push('<div class="oc-muted">бонус захвата: нет данных</div>');
   }
-  return '<div><b>№ ' + esc(o._no) + ' · ' + esc(o.alliance || 'печь') + '</b></div>' +
-    '<div class="k">' + esc(o.owner || '') + '</div>' +
-    '<div class="k">' + esc(o.x) + ' / ' + esc(o.y) + '</div>';
+
+  // ДОХОД В ЧАС. У раскопок два показателя — уголь и кристалл.
+  if (isExc) {
+    if (o.coal_h != null) {
+      L.push('<div class="oc-kv"><span>уголь</span><b>' + esc(num(o.coal_h)) + ' / ч</b></div>');
+    }
+    if (o.crystal_h != null) {
+      L.push('<div class="oc-kv"><span>огненный кристалл</span><b>' +
+        esc(num(o.crystal_h)) + ' / ч</b></div>');
+    }
+  } else if (o.crystal_h != null) {
+    L.push('<div class="oc-kv"><span>огненный кристалл</span><b>' +
+      esc(num(o.crystal_h)) + ' / ч</b></div>');
+  }
+
+  if (o.hp != null) {
+    L.push('<div class="oc-kv"><span>прочность</span><b>' + esc(num(o.hp)) + '</b></div>');
+  }
+  if (o.garrison != null) {
+    L.push('<div class="oc-kv"><span>гарнизон</span><b>' + esc(o.garrison) + '</b></div>');
+  }
+  L.push(coordLine(o));
+  return '<div class="oc">' + L.join('') + '</div>';
+}
+
+function coordLine(o) {
+  if (o.x == null || o.y == null) return '';
+  return '<div class="oc-coord">' + esc(o.x) + ' / ' + esc(o.y) + '</div>';
 }
 
 function initEvents() {
@@ -1637,22 +2105,58 @@ function initEvents() {
     drag = null;
     if (moved < 4) {
       const m = hitTest(px, py);
-      if (m) selectItem(m.kind, m.no, true);
+      // На плитке выбираем по КООРДИНАТАМ: у клетки нет номера списка.
+      if (m) { if (m.tile) selectTile(m); else selectItem(m.kind, m.no, true); }
     }
   });
 
-  let t0 = null, tMoved = 0;
+  let t0 = null, tMoved = 0, pinch = null;
   cv.addEventListener('touchstart', ev => {
+    tMoved = 0;
+    if (ev.touches.length === 2) {
+      // ЩИПОК. На телефоне это единственный привычный способ менять
+      // масштаб, и без него плитки смотрятся «мёртвыми»: пальцем только
+      // таскаешь, а приблизить нельзя.
+      const r = cv.getBoundingClientRect();
+      const a = ev.touches[0], b = ev.touches[1];
+      const mx = (a.clientX + b.clientX) / 2 - r.left;
+      const my = (a.clientY + b.clientY) / 2 - r.top;
+      pinch = {d: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY),
+               mx, my,
+               px: (mx - TILE.px) / (TILE.s || 1),
+               py: (my - TILE.py) / (TILE.s || 1)};
+      t0 = null;
+      ev.preventDefault();
+      return;
+    }
     const [px, py] = pos(ev);
     t0 = {x: px, y: py};
-    tMoved = 0;
+    pinch = null;
     if (ev.touches.length === 1) ev.preventDefault();
   }, {passive: false});
   cv.addEventListener('touchmove', ev => {
+    if (pinch && ev.touches.length === 2 && TILE.on) {
+      const a = ev.touches[0], b = ev.touches[1];
+      const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+      if (pinch.d > 4) {
+        const ns = clampTileSize((TILE.s || 1) * (d / pinch.d));
+        TILE.s = ns;
+        pinch.d = d;
+        TILE.px = pinch.mx - pinch.px * ns;
+        TILE.py = pinch.my - pinch.py * ns;
+        clampTilePan();
+        draw();
+      }
+      tMoved = 99;
+      ev.preventDefault();
+      return;
+    }
     if (!t0 || ev.touches.length !== 1) return;
     const [px, py] = pos(ev);
-    if (TILE.on) { TILE.px += px - t0.x; TILE.py += py - t0.y; }
-    else {
+    if (TILE.on) {
+      TILE.px += px - t0.x; TILE.py += py - t0.y;
+      clampTilePan();
+    } else {
       VIEW.ox += px - t0.x;
       VIEW.oy += py - t0.y;
     }
@@ -1666,7 +2170,8 @@ function initEvents() {
     const [px, py] = pos(ev);
     if (tMoved < 12) {
       const m = hitTest(px, py);
-      if (m) selectItem(m.kind, m.no, true);
+      if (m) { if (m.tile) selectTile(m); else selectItem(m.kind, m.no, true); }
+      else hidePick();
     }
     t0 = null;
   });
@@ -1674,6 +2179,27 @@ function initEvents() {
   cv.addEventListener('wheel', ev => {
     ev.preventDefault();
     const [px, py] = pos(ev);
+    if (TILE.on) {
+      // ЗУМ В ПЛИТКАХ. Прошлая версия плиточного режима масштабировала
+      // только СХЕМУ: колесо меняло VIEW.scale, который в плитках никто
+      // не читает. Снаружи это выглядело как «нельзя отдалять или
+      // приближать карту».
+      //
+      // Масштаб считается от курсора: точка под мышью остаётся на месте,
+      // иначе приближение «убегает» в угол и пользоваться им невозможно.
+      const before = (px - TILE.px) / TILE.s;
+      const beforeY = (py - TILE.py) / TILE.s;
+      const k = ev.deltaY < 0 ? 1.15 : 1 / 1.15;
+      const ns = clampTileSize(TILE.s * k);
+      if (Math.abs(ns - TILE.s) > 0.01) {
+        TILE.s = ns;
+        TILE.px = px - before * TILE.s;
+        TILE.py = py - beforeY * TILE.s;
+        clampTilePan();
+        draw();
+      }
+      return;
+    }
     const before = toWorld(px, py);
     VIEW.scale *= (ev.deltaY < 0 ? 1.12 : 1 / 1.12);
     VIEW.scale = Math.max(0.12, Math.min(6, VIEW.scale));
@@ -1687,21 +2213,20 @@ function initEvents() {
     b.addEventListener('click', () => {
       const z = b.dataset.z;
       if (z === 'fit') {
-        if (TILE.on) { tileFit(); draw(); } else fitView();
+        if (TILE.on) { tileShowAll(); } else fitView();
         return;
       }
       if (TILE.on) {
-        // В плиточном режиме «+/−» меняют размер плитки в разумных
-        // пределах: от 64 до 190 px. Меньше — не читается, больше — на
-        // экран влезают две с половиной плитки.
-        const before = TILE.s;
-        TILE.s = Math.max(64, Math.min(190,
-          Math.round(before * (z === 'in' ? 1.2 : 1 / 1.2))));
+        // «+/−» масштабируют плитку ОТ ЦЕНТРА окна, а не от левого края:
+        // иначе приближение уводит карту вбок.
         const cv2 = $('cv');
-        if (cv2) {
-          TILE.px -= (TILE.s - before) * 0.5;
-          TILE.py -= (TILE.s - before) * 0.5;
-        }
+        const cx = cv2.clientWidth / 2, cy = cv2.clientHeight / 2;
+        const before = (cx - TILE.px) / TILE.s;
+        const beforeY = (cy - TILE.py) / TILE.s;
+        TILE.s = clampTileSize(TILE.s * (z === 'in' ? 1.25 : 1 / 1.25));
+        TILE.px = cx - before * TILE.s;
+        TILE.py = cy - beforeY * TILE.s;
+        clampTilePan();
         draw();
         return;
       }
@@ -1759,7 +2284,9 @@ function initEvents() {
     // незачем.
     try { localStorage.setItem('tiles', TILE.on ? '1' : '0'); } catch (e) {}
     MARS = [];
-    if (TILE.on) { tileFit(); tileCenterHub(); draw(); } else { fitView(); }
+    // Включили плитки — показываем ВСЮ карту, а не центр: иначе снова
+    // потеряется внешнее кольцо.
+    if (TILE.on) { TILE.s = 0; tileShowAll(); } else { fitView(); }
   });
 
   $('btnReload').addEventListener('click', async () => {
@@ -1812,10 +2339,12 @@ function initEvents() {
   window.addEventListener('resize', () => {
     clearTimeout(rt);
     rt = setTimeout(() => {
-      if (TILE.on) { tileFit(); draw(); }
+      // После поворота телефона пересчитываем размер плитки и вписываем
+      // всю сетку: на другой ширине прежний масштаб даст обрезки.
+      if (TILE.on) { TILE.s = 0; tileShowAll(); }
       else if (VIEW.fitted) fitView();
       else draw();
-    }, 120);
+    }, 180);
   });
 }
 
@@ -1834,6 +2363,36 @@ function startAutoReload() {
 initEvents();
 boot();
 startAutoReload();
+
+// Хук проверки и ссылок на объект: открыть карточку по координатам.
+// Нужен и человеку (?pick=412,500), и приёмке: нажатие мышью в
+// автоматической проверке не воспроизвести, а вот вызвать ту же
+// функцию, что и клик, — можно, и она проходит тот же хит-тест.
+window.__pickAt = function (x, y) {
+  if (!TILE.on) { TILE.on = true; TILE.s = 0; tileShowAll(); }
+  const p = tileScreen(x, y);
+  if (!p) {
+    // Печи стоят ВНЕ сетки городов, у них свои координаты. Для ссылки
+    // ?pick=100,45 нужен отдельный путь, иначе печь «не находится».
+    const L = tileLayout();
+    const furns = (CAT && CAT.furnaces) || (DATA && DATA.furnaces) || [];
+    const f = furns.find(z => z.x === x && z.y === y);
+    if (f && L) {
+      const kx = (L.maxX - L.minX) / Math.max(1, L.cols - 1);
+      const ky = (L.maxY - L.minY) / Math.max(1, L.rows - 1);
+      const fx = tileScreenX(f.x, L, kx, TILE.s) + TILE.s / 2;
+      const fy = tileScreenY(f.y, L, ky, TILE.s) + TILE.s / 2;
+      const m = hitTest(fx, fy);
+      if (m && m.tile) { selectTile(m); return 'печь ' + (f.tag || '') + ' | furn'; }
+    }
+    return 'нет клетки ' + x + '/' + y;
+  }
+  const cx = p[0] + TILE.s / 2, cy = p[1] + TILE.s / 2;
+  const m = hitTest(cx, cy);
+  if (!m) return 'промах по ' + x + '/' + y;
+  if (m.tile) selectTile(m); else selectItem(m.kind, m.no, true);
+  return (m.ref && (m.ref.name || m.ref.tag || '?')) + ' | ' + m.kind;
+};
 </script>
 </body>
 </html>
