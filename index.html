@@ -1,0 +1,1131 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Карта мира — скан</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+:root{
+  --bg:#0d1117; --panel:#161b22; --panel2:#1c2430; --line:#30363d;
+  --text:#e6edf3; --dim:#8b949e; --dim2:#656d76;
+  --accent:#58a6ff; --green:#3fb950; --amber:#d29922; --red:#f85149;
+  --city:#f0883e; --exc:#a371f7; --furn:#2ea043; --terr:#1f6feb;
+  --c1:#f0883e; --c2:#58a6ff; --c3:#3fb950; --c4:#d29922; --c5:#db61a2;
+  --c6:#39c5cf; --c7:#a371f7; --c8:#e3b341; --c9:#7ee787; --c0:#ff7b72;
+}
+html,body{height:100%}
+body{
+  font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;
+  background:var(--bg);color:var(--text);font-size:14px;
+  display:flex;flex-direction:column;height:100%;overflow:hidden;
+}
+header{
+  display:flex;align-items:center;gap:14px;flex-wrap:wrap;
+  padding:10px 16px;background:var(--panel);border-bottom:1px solid var(--line);
+  flex:0 0 auto;
+}
+.brand{font-size:16px;font-weight:600;white-space:nowrap}
+.brand span{color:var(--accent);font-weight:400}
+.meta{color:var(--dim);font-size:12px;display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.meta .dot{color:var(--dim2)}
+.badge{
+  padding:2px 8px;border-radius:10px;font-size:11px;font-weight:600;
+  background:#1f6feb22;color:var(--accent);border:1px solid #1f6feb55;
+}
+.badge.warn{background:#d2992222;color:var(--amber);border-color:#d2992255}
+.badge.err{background:#f8514922;color:var(--red);border-color:#f8514955}
+.spacer{flex:1 1 auto}
+button{
+  font:inherit;font-size:13px;padding:6px 12px;border-radius:7px;cursor:pointer;
+  background:var(--panel2);color:var(--text);border:1px solid var(--line);
+  transition:background .12s,border-color .12s;
+}
+button:hover{background:#243040;border-color:#3d4756}
+button:active{transform:translateY(1px)}
+button.primary{background:#1f6feb;border-color:#1f6feb;color:#fff}
+button.primary:hover{background:#2b7ef0}
+main{flex:1 1 auto;display:flex;min-height:0}
+.mapwrap{flex:1 1 auto;position:relative;min-width:0;background:#0a0e14}
+canvas{display:block;width:100%;height:100%;cursor:grab;touch-action:none}
+canvas.drag{cursor:grabbing}
+.legend{
+  position:absolute;left:12px;bottom:12px;background:#0d1117dd;border:1px solid var(--line);
+  border-radius:8px;padding:8px 10px;font-size:12px;color:var(--dim);
+  display:flex;flex-direction:column;gap:4px;pointer-events:none;max-width:210px;
+}
+.legend i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px;vertical-align:1px}
+.legend .sq{border-radius:2px}
+.zoom{position:absolute;right:12px;bottom:12px;display:flex;flex-direction:column;gap:6px}
+.zoom button{width:38px;height:38px;padding:0;font-size:17px;line-height:1}
+#tooltip{
+  position:absolute;pointer-events:none;background:#0d1117f2;border:1px solid var(--line);
+  border-radius:7px;padding:6px 9px;font-size:12px;color:var(--text);max-width:260px;
+  display:none;z-index:5;line-height:1.45;box-shadow:0 4px 18px #0008;
+}
+#tooltip b{color:var(--accent)}
+#tooltip .k{color:var(--dim)}
+aside{
+  width:440px;flex:0 0 440px;border-left:1px solid var(--line);background:var(--panel);
+  display:flex;flex-direction:column;min-height:0;
+}
+.cards{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:12px;flex:0 0 auto}
+.card{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+.card .n{font-size:20px;font-weight:600;line-height:1.1}
+.card .t{font-size:11px;color:var(--dim);margin-top:2px}
+.tabs{display:flex;gap:4px;padding:0 12px;border-bottom:1px solid var(--line);flex:0 0 auto;overflow-x:auto}
+.tabs button{
+  border:0;background:transparent;border-bottom:2px solid transparent;border-radius:0;
+  padding:8px 10px;color:var(--dim);font-size:13px;white-space:nowrap;
+}
+.tabs button.on{color:var(--text);border-bottom-color:var(--accent)}
+.tabs button:hover{background:transparent;color:var(--text)}
+.pane{flex:1 1 auto;overflow-y:auto;overflow-x:hidden;min-height:0}
+.pane[hidden]{display:none}
+table{width:100%;border-collapse:collapse;font-size:12.5px;table-layout:fixed}
+th,td{padding:6px 6px;text-align:left;border-bottom:1px solid #232b36;vertical-align:top;
+  overflow-wrap:anywhere;word-break:break-word}
+th{
+  position:sticky;top:0;background:var(--panel2);color:var(--dim);font-weight:600;
+  font-size:10.5px;text-transform:uppercase;letter-spacing:.02em;z-index:1;
+  line-height:1.25;
+}
+th.sorted{color:var(--accent)}
+td{color:var(--text)}
+tr:hover td{background:#1b2330}
+.mono{font-variant-numeric:tabular-nums;color:var(--dim);white-space:nowrap}
+.na{color:var(--dim2);font-style:italic}
+.exact{color:var(--green);font-size:11px}
+.var{color:var(--dim);font-size:11px}
+.empty{padding:26px 16px;color:var(--dim);text-align:center;line-height:1.6}
+.filters{display:flex;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line);flex:0 0 auto;align-items:center}
+.filters input,.filters select{
+  font:inherit;font-size:12.5px;padding:5px 8px;border-radius:6px;background:var(--bg);
+  color:var(--text);border:1px solid var(--line);min-width:0;
+}
+.filters input{flex:1 1 auto}
+.banner{
+  display:none;flex:0 0 auto;padding:10px 16px;background:#2d1e07;
+  border-bottom:1px solid #6b4a10;color:#e8dcc0;font-size:12.5px;line-height:1.55;
+}
+.banner.on{display:block}
+.banner b{color:#f0b429}
+.banner code{
+  background:#00000040;padding:1px 5px;border-radius:4px;
+  font-family:ui-monospace,monospace;font-size:11.5px;color:#ffd479;
+}
+.banner ol{margin:6px 0 0 18px}
+.banner li{margin-top:3px}
+#drop{
+  position:fixed;inset:0;background:#0d1117f0;display:none;align-items:center;
+  justify-content:center;flex-direction:column;gap:14px;z-index:20;font-size:16px;color:var(--dim);
+}
+#drop.on{display:flex}
+#drop.over{outline:3px dashed var(--accent);outline-offset:-16px}
+#drop .btn{
+  background:#1f6feb;color:#fff;padding:9px 18px;border-radius:8px;cursor:pointer;font-size:14px;
+}
+.hint{font-size:11.5px;color:var(--dim2);padding:8px 12px;line-height:1.5}
+@media (max-width:980px){
+  main{flex-direction:column}
+  aside{width:auto;flex:1 1 auto;border-left:0;border-top:1px solid var(--line)}
+  .mapwrap{flex:0 0 46vh}
+}
+
+/* Телефон. Узкий экран — это не «уменьшенный десктоп»: легенда
+   наезжала на карту, а заголовки таблицы рвались по слогам. */
+@media (max-width:600px){
+  header{padding:8px 10px;gap:8px}
+  .brand{font-size:14px}
+  .meta{font-size:11px;gap:6px}
+  .mapwrap{flex:0 0 40vh}
+  .legend{
+    left:8px;right:auto;bottom:8px;max-width:calc(100% - 16px);
+    flex-direction:row;flex-wrap:wrap;gap:4px 10px;font-size:10.5px;
+    padding:5px 8px;
+  }
+  .zoom{right:8px;bottom:8px}
+  .zoom button{width:32px;height:32px;font-size:15px}
+  .cards{padding:8px;gap:6px}
+  .card{padding:6px 8px}
+  .card .n{font-size:16px}
+  .card .t{font-size:10px}
+  th{font-size:10px}
+  th,td{padding:5px 4px}
+  table{font-size:11.5px}
+  .tabs button{padding:7px 8px;font-size:12.5px}
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">🗺 Карта мира <span id="srvLabel"></span></div>
+  <div class="meta" id="meta"></div>
+  <div class="spacer"></div>
+  <button id="btnRaw" title="Открыть JSON как есть">JSON</button>
+  <button id="btnReload" class="primary" title="Перечитать файл данных">Обновить</button>
+</header>
+
+<div id="banner" class="banner"></div>
+
+<main>
+  <section class="mapwrap">
+    <canvas id="cv"></canvas>
+    <div id="tooltip"></div>
+    <div class="legend" id="legend"></div>
+    <div class="zoom">
+      <button data-z="in" title="Приблизить">+</button>
+      <button data-z="out" title="Отдалить">−</button>
+      <button data-z="fit" title="Вся карта">⤢</button>
+    </div>
+  </section>
+
+  <aside>
+    <div class="cards" id="cards"></div>
+    <div class="filters" id="filters" hidden>
+      <input id="q" placeholder="Поиск: название, буст, id…">
+      <select id="sort">
+        <option value="tier">по тиру</option>
+        <option value="bonus">по бусту</option>
+        <option value="name">по названию</option>
+        <option value="id">по id</option>
+      </select>
+    </div>
+    <div class="tabs" id="tabs">
+      <button data-tab="cities" class="on">Города</button>
+      <button data-tab="exc">Раскопки</button>
+      <button data-tab="furn">Печи</button>
+      <button data-tab="info">О данных</button>
+    </div>
+    <div class="pane" id="pCity"></div>
+    <div class="pane" id="pExc" hidden></div>
+    <div class="pane" id="pFurn" hidden></div>
+    <div class="pane" id="pInfo" hidden></div>
+  </aside>
+</main>
+
+<div id="drop">
+  <div>Нет файла данных рядом со страницей.</div>
+  <div style="font-size:13px">Выберите <b>data.json</b> с диска или перетащите его сюда</div>
+  <label class="btn">Выбрать файл<input type="file" id="file" accept=".json,application/json" hidden></label>
+  <div style="font-size:12px;color:#656d76">Данные не покидают браузер: файл читается локально.</div>
+</div>
+
+<script>
+"use strict";
+
+/* ═══════════════════════════════════════════════════════════════════
+   ЧТО ЭТО. Автономная страница карты: читает data.json (тот, что пишет
+   map_scan.py --json), рисует карту на canvas и таблицы рядом.
+
+   ПОЧЕМУ НЕ БИБЛИОТЕКА. Страница живёт на бесплатном статическом
+   хостинге, и любая внешняя зависимость (CDN) — это ещё одна точка
+   отказа и лишняя загрузка на телефоне. Здесь только браузер.
+
+   ГДЕ ЛЕЖИТ ФАЙЛ. Ожидается data.json рядом с этой страницей. Имя можно
+   задать параметром ?data=другое.json. На каждом обновлении добавляется
+   ?v=<время>, иначе браузер и CDN хостинга отдали бы старую копию из
+   кэша — именно из-за этого «файл обновился, а на сайте то же самое».
+
+   ЕСЛИ ФАЙЛА НЕТ. Открытие с диска (file://) не даёт читать соседний
+   файл через fetch — браузер блокирует. Тогда показывается выбор файла,
+   и он читается локально, без отправки на сервер.
+   ═══════════════════════════════════════════════════════════════════ */
+
+const CFG = {
+  dataUrl: (new URLSearchParams(location.search)).get('data') || 'data.json',
+  refreshMs: 5 * 60 * 1000,   // автообновление, пока вкладка открыта
+  staleHours: 36              // старше — помечаем «данные устарели»
+};
+
+const KIND = {
+  city: {label: 'город с бустом', color: getVar('--city'), shape: 'star'},
+  excavation: {label: 'раскопки цитадели', color: getVar('--exc'), shape: 'diamond'},
+  furnace: {label: 'печь альянса', color: getVar('--furn'), shape: 'square'},
+  hull: {label: 'ядро территории', color: getVar('--terr'), shape: 'hull'}
+};
+
+let DATA = null;
+let VIEW = {scale: 1, ox: 0, oy: 0, fitted: true};
+let HOVER = -1;
+
+function getVar(n) {
+  return getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+}
+function $(id) { return document.getElementById(id); }
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => (
+    {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+}
+function fmtNum(v) {
+  if (v == null || v === '') return null;
+  const n = Number(v);
+  if (!isFinite(n)) return null;
+  return n.toLocaleString('ru-RU');
+}
+function fmtTime(sec) {
+  if (!sec) return null;
+  const d = new Date(Number(sec) * 1000);
+  if (isNaN(d)) return null;
+  return d.toLocaleString('ru-RU', {
+    day: '2-digit', month: '2-digit', year: 'numeric',
+    hour: '2-digit', minute: '2-digit'
+  });
+}
+function ago(sec) {
+  if (!sec) return '';
+  const ms = Date.now() - Number(sec) * 1000;
+  if (!isFinite(ms) || ms < 0) return '';
+  const h = Math.floor(ms / 3600000);
+  if (h < 1) return Math.max(1, Math.floor(ms / 60000)) + ' мин назад';
+  if (h < 48) return h + ' ч назад';
+  return Math.floor(h / 24) + ' дн назад';
+}
+
+/* ─────────── загрузка данных ─────────── */
+
+async function loadFrom(url) {
+  // cache:'no-store' + меняющийся ?v= — два разных механизма против
+  // двух разных кэшей: первый просит браузер не хранить ответ, второй
+  // делает URL уникальным, чтобы CDN хостинга не отдал свою копию.
+  const sep = url.indexOf('?') >= 0 ? '&' : '?';
+  const full = url + sep + 'v=' + Date.now();
+  const r = await fetch(full, {cache: 'no-store'});
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return await r.json();
+}
+
+function hosted() {
+  // Страница пришла с сервера (GitHub Pages, любой хостинг), а не с диска.
+  return location.protocol === 'http:' || location.protocol === 'https:';
+}
+
+function showBanner(html) {
+  const b = $('banner');
+  b.innerHTML = html;
+  b.classList.add('on');
+}
+
+function deployHelp(errText) {
+  // САМАЯ ЧАСТАЯ ОШИБКА ПРИ ПЕРВОЙ ПУБЛИКАЦИИ. В репозиторий загрузили
+  // только index.html, а data.json — нет (или Pages ещё собирается).
+  // Без этой подсказки человек видит пустую страницу и не понимает,
+  // что дело не в карте, а в отсутствующем файле данных.
+  return '<b>Страница открылась, но файла данных рядом нет</b>, карте ' +
+    'нечего рисовать.<br>' +
+    'Проверьте по порядку:' +
+    '<ol>' +
+    '<li>В репозитории рядом с <code>index.html</code> лежит ' +
+    '<code>data.json</code> — откройте его в браузере: ' +
+    '<code>' + esc(location.href.replace(/[^/]*$/, '') + 'data.json') +
+    '</code>. Если видите 404 — файл не загружен.</li>' +
+    '<li>Settings → Pages → Source: <code>Deploy from a branch</code>, ' +
+    'ветка <code>main</code>, папка <code>/ (root)</code>.</li>' +
+    '<li>После загрузки файлов сайт собирается 1–2 минуты. ' +
+    'Ход сборки — на вкладке <code>Actions</code>.</li>' +
+    '<li>Если файл на месте, но страница пустая — нажмите «Обновить» ' +
+    'или Ctrl+F5: мог остаться старый кэш.</li>' +
+    '</ol>';
+}
+
+async function boot() {
+  // Встроенные данные: их подставляет экспорт «одним файлом»
+  // (map_scan.py --html). Тогда странице не нужен соседний data.json,
+  // и её можно отправить в мессенджере как обычный файл.
+  if (window.__MAP_DATA__ && typeof window.__MAP_DATA__ === 'object') {
+    apply(window.__MAP_DATA__, 'встроено в страницу');
+    return;
+  }
+  showStatus('загрузка данных…', '');
+  try {
+    const j = await loadFrom(CFG.dataUrl);
+    apply(j, 'data.json');
+  } catch (e) {
+    // Файла рядом нет. Что делать — зависит от того, откуда открыта
+    // страница.
+    //
+    // НА ХОСТИНГЕ это ошибка публикации, а не способ работы: карту
+    // должны видеть посетители, а не человек с файлом на диске. Поэтому
+    // здесь не полноэкранное «выберите файл» (оно закрывает подсказку
+    // и выглядит как поломка), а полоса с инструкцией сверху.
+    // С ДИСКА всё наоборот: выбрать файл — единственный путь.
+    if (hosted()) {
+      showBanner(deployHelp(e.message));
+    } else {
+      $('drop').classList.add('on');
+    }
+    showStatus('данные не загружены: ' + e.message, 'err');
+    showNoData();
+  }
+}
+
+function showNoData() {
+  // Без данных таблицы оставались бы пустыми панелями — читатель
+  // решил бы, что объектов нет, а не что файл не загружен.
+  draw();
+  const msg = '<div class="empty">Данных нет: файл не загружен.<br>' +
+    'Причина и что делать — в подсказке сверху.</div>';
+  ['pCity', 'pExc', 'pFurn', 'pInfo'].forEach(id => { $(id).innerHTML = msg; });
+  $('cards').innerHTML = '';
+}
+
+function apply(j, srcName) {
+  if (!j || typeof j !== 'object') throw new Error('это не JSON карты');
+  if (!j.cities && !j.excavations && !j.furnaces) {
+    throw new Error('в файле нет полей cities/excavations/furnaces');
+  }
+  DATA = j;
+  DATA._src = srcName;
+  DATA._loaded = Date.now();
+  $('drop').classList.remove('on');
+  $('banner').classList.remove('on');
+  renderAll();
+  fitView();
+}
+
+/* ─────────── шапка и сводка ─────────── */
+
+function showStatus(text, cls) {
+  const m = $('meta');
+  m.innerHTML = '<span class="badge ' + cls + '">' + esc(text) + '</span>';
+}
+
+function renderHeader() {
+  const d = DATA;
+  $('srvLabel').textContent = d.srv ? '· сервер ' + d.srv : '';
+
+  const parts = [];
+  const scanTxt = fmtTime(d.scan_at);
+  const age = ago(d.scan_at);
+  const ageH = d.scan_at ? (Date.now() / 1000 - d.scan_at) / 3600 : 0;
+
+  if (scanTxt) {
+    parts.push('<span>скан: <b>' + esc(scanTxt) + '</b></span>');
+    if (age) parts.push('<span class="dot">·</span><span>' + esc(age) + '</span>');
+  }
+  if (ageH > CFG.staleHours) {
+    parts.push('<span class="badge warn">данные устарели — скан давно не обновлялся</span>');
+  }
+  parts.push('<span class="dot">·</span><span>файл: ' + esc(d._src) + '</span>');
+  parts.push('<span class="dot">·</span><span>прочитан: ' +
+    esc(new Date(d._loaded).toLocaleTimeString('ru-RU')) + '</span>');
+
+  const cov = d.coverage;
+  if (cov && (cov.windows_total || cov.total)) {
+    const tot = cov.windows_total || cov.total;
+    const ok = cov.windows_ok || cov.ok || 0;
+    const pct = tot ? Math.round(ok / tot * 100) : 0;
+    parts.push('<span class="dot">·</span><span>покрытие: ' + ok + '/' + tot +
+      ' окон (' + pct + '%)</span>');
+    if (pct < 100) {
+      parts.push('<span class="badge warn">скан неполный</span>');
+    }
+  }
+  $('meta').innerHTML = parts.join(' ');
+}
+
+function renderCards() {
+  const d = DATA;
+  const cities = d.cities || [];
+  const exc = d.excavations || [];
+  const furn = d.furnaces || [];
+  const exact = cities.filter(c => c.exact).length;
+  const hulls = d.hulls || [];
+
+  const items = [
+    [cities.length, 'городов с бустом'],
+    [exact + ' / ' + cities.length, 'буст подтверждён / всего'],
+    [exc.length, 'раскопок'],
+    [furn.length, 'печей альянса'],
+    [hulls.length, 'территорий']
+  ];
+  $('cards').innerHTML = items.map(([n, t]) =>
+    '<div class="card"><div class="n">' + esc(n) + '</div>' +
+    '<div class="t">' + esc(t) + '</div></div>').join('');
+}
+
+function renderLegend() {
+  $('legend').innerHTML =
+    '<div><i style="background:' + KIND.city.color + '"></i>город с бустом</div>' +
+    '<div><i class="sq" style="background:' + KIND.excavation.color +
+      ';transform:rotate(45deg)"></i>раскопки</div>' +
+    '<div><i class="sq" style="background:' + KIND.furnace.color + '"></i>печь альянса</div>' +
+    '<div><i class="sq" style="background:' + KIND.hull.color +
+      ';opacity:.5"></i>ядро территории</div>';
+}
+
+/* ─────────── карта ─────────── */
+
+function points() {
+  const d = DATA, out = [];
+  (d.cities || []).forEach((c, i) => out.push({x: c.x, y: c.y, k: 'city', o: c, i}));
+  (d.excavations || []).forEach((c, i) => out.push({x: c.x, y: c.y, k: 'excavation', o: c, i}));
+  (d.furnaces || []).forEach((c, i) => out.push({x: c.x, y: c.y, k: 'furnace', o: c, i}));
+  (d.furnace_parts || []).forEach((c, i) => out.push({x: c.x, y: c.y, k: 'part', o: c, i}));
+  (d.hulls || []).forEach(h => (h.points || []).forEach(p =>
+    out.push({x: p[0], y: p[1], k: 'hullpt', o: h, i: 0})));
+  return out;
+}
+
+function bounds() {
+  const pts = points();
+  if (!pts.length) return null;
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  for (const p of pts) {
+    if (p.x < x0) x0 = p.x;
+    if (p.x > x1) x1 = p.x;
+    if (p.y < y0) y0 = p.y;
+    if (p.y > y1) y1 = p.y;
+  }
+  // Одна точка — растягиваем в клетку, иначе деление на ноль.
+  if (x1 - x0 < 2) { x0 -= 1; x1 += 1; }
+  if (y1 - y0 < 2) { y0 -= 1; y1 += 1; }
+  return {x0, x1, y0, y1};
+}
+
+function fitView() {
+  const b = bounds();
+  const cv = $('cv');
+  if (!b || !cv.clientWidth) return;
+  // Отступ снизу больше на узком экране: там легенда лежит в две строки
+  // поперёк низа карты, и нижние подписи уходили под неё.
+  const narrow = cv.clientWidth < 600;
+  const padT = 34, padX = 40;
+  const padB = narrow ? 62 : 40;
+  const W = cv.clientWidth - padX * 2;
+  const H = cv.clientHeight - padT - padB;
+  const sx = W / (b.x1 - b.x0);
+  const sy = H / (b.y1 - b.y0);
+  VIEW.scale = Math.max(0.3, Math.min(sx, sy));
+  VIEW.ox = padX + (W - (b.x1 - b.x0) * VIEW.scale) / 2 - b.x0 * VIEW.scale;
+  // Y в игре растёт вверх, на экране — вниз: привязываем ВЕРХНЮЮ границу
+  // карты (b.y1) к верхнему отступу, а не нижнюю, иначе карта уезжает вниз.
+  VIEW.oy = padT + (H - (b.y1 - b.y0) * VIEW.scale) / 2 + b.y1 * VIEW.scale;
+  VIEW.fitted = true;
+  draw();
+}
+
+function toScreen(x, y) {
+  return [x * VIEW.scale + VIEW.ox, VIEW.oy - y * VIEW.scale];
+}
+function toWorld(px, py) {
+  return [(px - VIEW.ox) / VIEW.scale, (VIEW.oy - py) / VIEW.scale];
+}
+
+function draw() {
+  const cv = $('cv');
+  if (!cv) return;
+  const dpr = window.devicePixelRatio || 1;
+  const W = cv.clientWidth, H = cv.clientHeight;
+  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) {
+    cv.width = Math.round(W * dpr);
+    cv.height = Math.round(H * dpr);
+  }
+  const g = cv.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, W, H);
+  g.fillStyle = getVar('--bg') || '#0d1117';
+  g.fillRect(0, 0, W, H);
+  if (!DATA) {
+    g.fillStyle = '#8b949e';
+    g.font = '14px -apple-system,Segoe UI,sans-serif';
+    g.textAlign = 'center';
+    g.fillText('данных пока нет — смотрите подсказку выше', W / 2, H / 2);
+    g.textAlign = 'start';
+    return;
+  }
+
+  grid(g, W, H);
+
+  // ── территории: заливка + пунктирная граница.
+  // Пунктир — честная оговорка: сервер полигон не присылает, это
+  // оболочка по найденным объектам, а не официальная граница.
+  (DATA.hulls || []).forEach(h => {
+    const pts = (h.points || []).map(p => toScreen(p[0], p[1]));
+    if (pts.length < 3) return;
+    g.beginPath();
+    g.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) g.lineTo(pts[i][0], pts[i][1]);
+    g.closePath();
+    g.fillStyle = 'rgba(31,111,235,0.10)';
+    g.fill();
+    g.setLineDash([6, 5]);
+    g.lineWidth = 1.5;
+    g.strokeStyle = KIND.hull.color;
+    g.stroke();
+    g.setLineDash([]);
+  });
+
+  // ── части печей: мелкие точки, чтобы комплекс читался как комплекс
+  (DATA.furnace_parts || []).forEach(p => {
+    const [x, y] = toScreen(p.x, p.y);
+    g.fillStyle = 'rgba(46,160,67,0.35)';
+    g.beginPath();
+    g.arc(x, y, 2.5, 0, Math.PI * 2);
+    g.fill();
+  });
+
+  // ── объекты
+  const pts = points().filter(p => p.k === 'city' || p.k === 'excavation' || p.k === 'furnace');
+  pts.forEach(p => {
+    const [x, y] = toScreen(p.x, p.y);
+    if (x < -40 || y < -40 || x > W + 40 || y > H + 40) return;
+    const hover = (HOVER === p.k + ':' + p.i);
+    const col = KIND[p.k].color;
+    g.save();
+    g.translate(x, y);
+    if (hover) {
+      g.shadowColor = col;
+      g.shadowBlur = 14;
+    }
+    g.fillStyle = col;
+    g.strokeStyle = '#0d1117';
+    g.lineWidth = 1.5;
+    const r = p.k === 'furnace' ? 5 : 6;
+    if (p.k === 'city') star(g, r + 1);
+    else if (p.k === 'excavation') diamond(g, r);
+    else { g.beginPath(); g.rect(-r, -r, r * 2, r * 2); g.fill(); g.stroke(); }
+    g.restore();
+  });
+
+  // ── подписи: только там, где не превращается в кашу
+  // Порог масштаба подписей: на большом экране карта читается и мельче,
+  // на телефоне подписи нужны раньше — иначе остаются одни значки.
+  if (VIEW.scale > (W < 600 ? 0.45 : 0.9)) labels(g, W, H);
+}
+
+function star(g, r) {
+  g.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const ang = -Math.PI / 2 + i * Math.PI / 5;
+    const rr = i % 2 ? r * 0.46 : r;
+    const px = Math.cos(ang) * rr, py = Math.sin(ang) * rr;
+    i ? g.lineTo(px, py) : g.moveTo(px, py);
+  }
+  g.closePath();
+  g.fill();
+  g.stroke();
+}
+function diamond(g, r) {
+  g.beginPath();
+  g.moveTo(0, -r); g.lineTo(r, 0); g.lineTo(0, r); g.lineTo(-r, 0);
+  g.closePath(); g.fill(); g.stroke();
+}
+
+function grid(g, W, H) {
+  const b = bounds();
+  if (!b) return;
+  const targetPx = 70;
+  let step = 10;
+  const steps = [10, 20, 25, 50, 100, 200, 250, 500];
+  for (const s of steps) {
+    if (s * VIEW.scale >= targetPx) { step = s; break; }
+    step = s;
+  }
+  g.strokeStyle = '#1a2130';
+  g.lineWidth = 1;
+  g.font = '10px ui-monospace,monospace';
+  g.fillStyle = '#4a5568';
+  const x0 = Math.ceil(b.x0 / step) * step, x1 = b.x1;
+  for (let x = x0; x <= x1; x += step) {
+    const [sx] = toScreen(x, 0);
+    if (sx < 0 || sx > W) continue;
+    g.beginPath(); g.moveTo(sx, 0); g.lineTo(sx, H); g.stroke();
+    g.fillText(String(x), sx + 3, H - 4);
+  }
+  const y0 = Math.ceil(b.y0 / step) * step, y1 = b.y1;
+  for (let y = y0; y <= y1; y += step) {
+    const [, sy] = toScreen(0, y);
+    if (sy < 0 || sy > H) continue;
+    g.beginPath(); g.moveTo(0, sy); g.lineTo(W, sy); g.stroke();
+    g.fillText(String(y), 4, sy - 3);
+  }
+}
+
+function labelFor(p) {
+  if (p.k === 'city') {
+    const nat = (p.o.bonus || (p.o.variants || [])[0] || '');
+    const nm = p.o.name || ('город ' + (p.o.id || '?'));
+    return {line1: nm, line2: nat, bold: !!p.o.bonus};
+  }
+  if (p.k === 'excavation') {
+    return {line1: 'раскопки ' + (p.o.cells ? p.o.cells + ' кл.' : ''),
+            line2: p.o.bonus || '', bold: false};
+  }
+  if (p.k === 'furnace') {
+    return {line1: (p.o.alliance || 'печь') + ' · ур.' + (p.o.level || '?'),
+            line2: p.o.parts ? p.o.parts + ' частей' : '', bold: false};
+  }
+  return null;
+}
+
+function labels(g, W, H) {
+  // На узком экране места мало: подписываем только города с бустом,
+  // потому что ради них страницу и открывают. Раскопки и печи остаются
+  // значками с подсказкой по тапу.
+  const kinds = W < 600 ? ['city'] : ['city', 'excavation', 'furnace'];
+  const pts = points().filter(p => kinds.indexOf(p.k) >= 0);
+  const used = [];
+  g.font = '11px -apple-system,Segoe UI,sans-serif';
+  g.textBaseline = 'middle';
+  pts.forEach(p => {
+    const lb = labelFor(p);
+    if (!lb) return;
+    const [x, y] = toScreen(p.x, p.y);
+    if (x < 0 || y < 0 || x > W || y > H) return;
+    // Веер направлений: подписи соседей не должны лечь друг на друга.
+    const dirs = [[14, -12], [14, 12], [-14, -12], [-14, 12],
+                  [0, -20], [0, 20], [60, 0], [-60, 0]];
+    let best = null;
+    for (const [dx, dy] of dirs) {
+      const w = Math.max(g.measureText(lb.line1).width,
+                         g.measureText(lb.line2).width) + 10;
+      const rx = dx < 0 ? x + dx - w : x + dx;
+      const ry = y + dy - 9;
+      const box = {x: rx, y: ry, w, h: 24};
+      if (box.x < 2 || box.y < 2 || box.x + box.w > W - 2 || box.y + box.h > H - 2) continue;
+      if (used.some(u => overlap(u, box))) continue;
+      best = {dx, dy, box, w};
+      break;
+    }
+    if (!best) return;
+    used.push(best.box);
+    const tx = best.dx < 0 ? x + best.dx - best.w : x + best.dx;
+    const ty = y + best.dy - 7;
+    g.fillStyle = '#0d1117cc';
+    g.fillRect(best.box.x, best.box.y, best.box.w, best.box.h);
+    g.fillStyle = p.k === 'city' ? '#e6edf3' : '#8b949e';
+    g.font = (lb.bold ? '600 ' : '') + '11px -apple-system,Segoe UI,sans-serif';
+    g.fillText(lb.line1, tx + 3, ty);
+    if (lb.line2) {
+      g.fillStyle = lb.bold ? '#7ee787' : '#656d76';
+      g.font = '10px -apple-system,Segoe UI,sans-serif';
+      g.fillText(lb.line2, tx + 3, ty + 12);
+    }
+  });
+}
+
+function overlap(a, b) {
+  return !(a.x + a.w < b.x || b.x + b.w < a.x ||
+           a.y + a.h < b.y || b.y + b.h < a.y);
+}
+
+/* ─────────── мышь: наведение, перетаскивание, масштаб ─────────── */
+
+function hitTest(px, py) {
+  if (!DATA) return null;
+  const pts = points().filter(p => p.k === 'city' || p.k === 'excavation' || p.k === 'furnace');
+  let best = null, bestD = 18 * 18;
+  pts.forEach(p => {
+    const [x, y] = toScreen(p.x, p.y);
+    const d = (x - px) * (x - px) + (y - py) * (y - py);
+    if (d < bestD) { bestD = d; best = p; }
+  });
+  return best;
+}
+
+function tooltipHTML(p) {
+  const o = p.o;
+  const row = (k, v) => v == null || v === ''
+    ? '' : '<div><span class="k">' + esc(k) + ':</span> ' + esc(v) + '</div>';
+  let head = '';
+  if (p.k === 'city') head = o.name || ('Город ' + (o.id || ''));
+  else if (p.k === 'excavation') head = 'Раскопки цитадели';
+  else head = (o.alliance || 'Печь альянса');
+
+  const body = [];
+  if (p.k === 'city') {
+    if (o.bonus) body.push(row('буст', o.bonus));
+    else if ((o.variants || []).length) body.push(row('варианты тира', o.variants.join(' / ')));
+    else body.push(row('буст', 'не установлен'));
+    body.push(row('тир', o.tier));
+    body.push(row('HP', fmtNum(o.hp)));
+    body.push(row('кристалл/ч', fmtNum(o.crystal)));
+    body.push(row('id', o.id));
+  } else if (p.k === 'excavation') {
+    body.push(row('ячеек', o.cells));
+    body.push(row('уголь/ч', fmtNum(o.coal)));
+    body.push(row('кристалл/ч', fmtNum(o.crystal)));
+    body.push(row('id', o.id));
+  } else {
+    body.push(row('уровень', o.level));
+    body.push(row('HP', fmtNum(o.hp)));
+    body.push(row('частей', o.parts));
+  }
+  body.push(row('координаты', 'X ' + o.x + ' · Y ' + o.y));
+  return '<b>' + esc(head) + '</b>' + body.join('');
+}
+
+const cv = $('cv');
+let drag = null;
+
+cv.addEventListener('mousemove', ev => {
+  const r = cv.getBoundingClientRect();
+  const px = ev.clientX - r.left, py = ev.clientY - r.top;
+  if (drag) {
+    VIEW.ox = drag.ox + (ev.clientX - drag.x);
+    VIEW.oy = drag.oy + (ev.clientY - drag.y);
+    VIEW.fitted = false;
+    draw();
+    return;
+  }
+  const p = hitTest(px, py);
+  const tip = $('tooltip');
+  if (p) {
+    const key = p.k + ':' + p.i;
+    if (HOVER !== key) { HOVER = key; draw(); }
+    tip.innerHTML = tooltipHTML(p);
+    tip.style.display = 'block';
+    const tw = tip.offsetWidth, th = tip.offsetHeight;
+    let tx = px + 16, ty = py + 16;
+    if (tx + tw > cv.clientWidth - 8) tx = px - tw - 16;
+    if (ty + th > cv.clientHeight - 8) ty = py - th - 16;
+    tip.style.left = Math.max(4, tx) + 'px';
+    tip.style.top = Math.max(4, ty) + 'px';
+    cv.style.cursor = 'pointer';
+  } else {
+    if (HOVER !== -1) { HOVER = -1; draw(); }
+    tip.style.display = 'none';
+    cv.style.cursor = drag ? 'grabbing' : 'grab';
+  }
+});
+
+cv.addEventListener('mouseleave', () => {
+  $('tooltip').style.display = 'none';
+  if (HOVER !== -1) { HOVER = -1; draw(); }
+});
+
+// ТАП ПО ТОЧКЕ. На телефоне нет наведения, поэтому подсказка от
+// курсора недоступна. Короткое касание без сдвига показывает ту же
+// карточку — с теми же полями, и она остаётся, пока не ткнут мимо.
+let tap = null;
+cv.addEventListener('touchstart', ev => {
+  if (ev.touches.length !== 1) return;
+  const t = ev.touches[0];
+  tap = {x: t.clientX, y: t.clientY, moved: false,
+         ox: VIEW.ox, oy: VIEW.oy};
+}, {passive: true});
+
+cv.addEventListener('touchmove', ev => {
+  if (!tap || ev.touches.length !== 1) return;
+  const t = ev.touches[0];
+  const dx = t.clientX - tap.x, dy = t.clientY - tap.y;
+  if (Math.abs(dx) + Math.abs(dy) > 8) {
+    // Это панорамирование, а не выбор точки.
+    tap.moved = true;
+    VIEW.ox = tap.ox + dx;
+    VIEW.oy = tap.oy + dy;
+    VIEW.fitted = false;
+    draw();
+    ev.preventDefault();
+  }
+}, {passive: false});
+
+cv.addEventListener('touchend', ev => {
+  if (!tap || tap.moved) { tap = null; return; }
+  const r = cv.getBoundingClientRect();
+  const p = hitTest(tap.x - r.left, tap.y - r.top);
+  const tip = $('tooltip');
+  tap = null;
+  if (!p) { tip.style.display = 'none'; HOVER = -1; draw(); return; }
+  HOVER = p.k + ':' + p.i;
+  draw();
+  tip.innerHTML = tooltipHTML(p);
+  tip.style.display = 'block';
+  const tw = tip.offsetWidth, th = tip.offsetHeight;
+  let tx = (tap ? tap.x : 0) - r.left + 12, ty = 12;
+  if (tx + tw > cv.clientWidth - 6) tx = cv.clientWidth - tw - 6;
+  tip.style.left = Math.max(4, tx) + 'px';
+  tip.style.top = Math.max(4, ty) + 'px';
+});
+
+cv.addEventListener('mousedown', ev => {
+  drag = {x: ev.clientX, y: ev.clientY, ox: VIEW.ox, oy: VIEW.oy};
+  cv.classList.add('drag');
+});
+window.addEventListener('mouseup', () => {
+  drag = null;
+  cv.classList.remove('drag');
+});
+
+cv.addEventListener('wheel', ev => {
+  ev.preventDefault();
+  const r = cv.getBoundingClientRect();
+  const px = ev.clientX - r.left, py = ev.clientY - r.top;
+  const [wx, wy] = toWorld(px, py);
+  const k = ev.deltaY < 0 ? 1.15 : 1 / 1.15;
+  const ns = Math.max(0.15, Math.min(40, VIEW.scale * k));
+  const real = ns / VIEW.scale;
+  VIEW.scale = ns;
+  VIEW.ox = px - wx * VIEW.scale;
+  VIEW.oy = py + wy * VIEW.scale;
+  VIEW.fitted = false;
+  draw();
+}, {passive: false});
+
+document.querySelectorAll('.zoom button').forEach(b => {
+  b.addEventListener('click', () => {
+    const a = b.dataset.z;
+    if (a === 'fit') { fitView(); return; }
+    const cx = cv.clientWidth / 2, cy = cv.clientHeight / 2;
+    const [wx, wy] = toWorld(cx, cy);
+    const k = a === 'in' ? 1.3 : 1 / 1.3;
+    VIEW.scale = Math.max(0.15, Math.min(40, VIEW.scale * k));
+    VIEW.ox = cx - wx * VIEW.scale;
+    VIEW.oy = cy + wy * VIEW.scale;
+    VIEW.fitted = false;
+    draw();
+  });
+});
+
+window.addEventListener('resize', () => {
+  if (VIEW.fitted) fitView(); else draw();
+});
+
+/* ─────────── таблицы ─────────── */
+
+let TAB = 'cities';
+let SORT = 'tier';
+let QUERY = '';
+
+function bindTabs() {
+  $('tabs').addEventListener('click', ev => {
+    const b = ev.target.closest('button[data-tab]');
+    if (!b) return;
+    TAB = b.dataset.tab;
+    document.querySelectorAll('#tabs button').forEach(x =>
+      x.classList.toggle('on', x === b));
+    $('pCity').hidden = TAB !== 'cities';
+    $('pExc').hidden = TAB !== 'exc';
+    $('pFurn').hidden = TAB !== 'furn';
+    $('pInfo').hidden = TAB !== 'info';
+    $('filters').hidden = (TAB === 'info');
+    renderTables();
+  });
+  $('q').addEventListener('input', ev => {
+    QUERY = ev.target.value.trim().toLowerCase();
+    renderTables();
+  });
+  $('sort').addEventListener('change', ev => {
+    SORT = ev.target.value;
+    renderTables();
+  });
+}
+
+function renderTables() {
+  if (!DATA) return;
+  renderCities();
+  renderExc();
+  renderFurn();
+  renderInfo();
+}
+
+function cityRows() {
+  const q = QUERY;
+  let rows = (DATA.cities || []).slice();
+  if (q) {
+    rows = rows.filter(c => {
+      const hay = [c.name, c.bonus, (c.variants || []).join(' '), c.id, c.tier]
+        .join(' ').toLowerCase();
+      return hay.indexOf(q) >= 0;
+    });
+  }
+  const key = {tier: c => [c.tier || 0, c.id || 0], id: c => [c.id || 0],
+               name: c => [(c.name || 'яя').toLowerCase()],
+               bonus: c => [(c.bonus || 'яя').toLowerCase(), c.tier || 0]}[SORT];
+  rows.sort((a, b) => {
+    const ka = key(a), kb = key(b);
+    for (let i = 0; i < Math.min(ka.length, kb.length); i++) {
+      if (ka[i] < kb[i]) return -1;
+      if (ka[i] > kb[i]) return 1;
+    }
+    return 0;
+  });
+  return rows;
+}
+
+function renderCities() {
+  const rows = cityRows();
+  const total = (DATA.cities || []).length;
+  if (!total) {
+    $('pCity').innerHTML = '<div class="empty">Городов с бустом в этих данных нет.<br>' +
+      'Если скан неполный, они могут оказаться за границей покрытия.</div>';
+    return;
+  }
+  const head = '<colgroup>' +
+    '<col style="width:25%"><col style="width:12%"><col style="width:31%">' +
+    '<col style="width:14%"><col style="width:18%"></colgroup>' +
+    '<tr><th>Город</th><th>Тир</th><th>Буст</th><th>HP</th>' +
+    '<th>X · Y</th></tr>';
+  const body = rows.map(c => {
+    let bonus;
+    if (c.bonus) {
+      bonus = esc(c.bonus) + (c.exact ? ' <span class="exact">✓</span>' : '');
+    } else if ((c.variants || []).length) {
+      bonus = '<span class="var">варианты тира: ' + esc(c.variants.join(' / ')) + '</span>';
+    } else {
+      bonus = '<span class="na">не установлено</span>';
+    }
+    const nm = c.name && !/^город тира/i.test(c.name)
+      ? '<b>' + esc(c.name) + '</b>'
+      : '<span class="na">' + esc(c.name || 'без названия') + '</span>';
+    return '<tr><td>' + nm + '</td><td class="mono">' + esc(c.tier || '—') +
+      '</td><td>' + bonus + '</td><td class="mono">' + (fmtNum(c.hp) || '—') +
+      '</td><td class="mono" title="id ' + esc(c.id || '—') + '">' +
+      esc(c.x) + ' · ' + esc(c.y) + '</td></tr>';
+  }).join('');
+  $('pCity').innerHTML = '<table>' + head + body + '</table>' +
+    (QUERY ? '<div class="hint">Найдено ' + rows.length + ' из ' + total + '.</div>' : '') +
+    '<div class="hint">✓ — буст подтверждён скриншотом именно этого города. ' +
+    'Без ✓ буст взят из каталога тира: в сетевом пакете он не приходит.</div>';
+}
+
+function renderExc() {
+  const rows = DATA.excavations || [];
+  if (!rows.length) {
+    $('pExc').innerHTML = '<div class="empty">Раскопок цитадели в этих данных нет.</div>';
+    return;
+  }
+  const head = '<colgroup><col style="width:16%"><col style="width:20%">' +
+    '<col style="width:22%"><col style="width:24%"><col style="width:18%"></colgroup>' +
+    '<tr><th>Ячеек</th><th>Уголь/ч</th><th>Кристалл/ч</th><th>Координаты</th><th>id</th></tr>';
+  const body = rows.map(e => '<tr><td class="mono">' + esc(e.cells || '—') +
+    '</td><td class="mono">' + (fmtNum(e.coal) || '—') +
+    '</td><td class="mono">' + (fmtNum(e.crystal) || '—') +
+    '</td><td class="mono">' + esc(e.x) + ' · ' + esc(e.y) +
+    '</td><td class="mono">' + esc(e.id || '—') + '</td></tr>').join('');
+  $('pExc').innerHTML = '<table>' + head + body + '</table>' +
+    '<div class="hint">Ячейки считаются по уникальным объектам раскопки, а не ' +
+    'накоплением по окнам скана.</div>';
+}
+
+function renderFurn() {
+  const rows = DATA.furnaces || [];
+  if (!rows.length) {
+    $('pFurn').innerHTML = '<div class="empty">Печей альянса в этих данных нет.</div>';
+    return;
+  }
+  const head = '<colgroup><col style="width:26%"><col style="width:14%">' +
+    '<col style="width:20%"><col style="width:14%"><col style="width:26%"></colgroup>' +
+    '<tr><th>Альянс</th><th>Уровень</th><th>HP</th><th>Частей</th><th>Координаты</th></tr>';
+  const body = rows.map(f => '<tr><td>' + esc(f.alliance || '—') +
+    '</td><td class="mono">' + esc(f.level || '—') +
+    '</td><td class="mono">' + (fmtNum(f.hp) || '—') +
+    '</td><td class="mono">' + esc(f.parts || 0) +
+    '</td><td class="mono">' + esc(f.x) + ' · ' + esc(f.y) + '</td></tr>').join('');
+  $('pFurn').innerHTML = '<table>' + head + body + '</table>' +
+    '<div class="hint">Одна строка — один комплекс печи. Части (типы 130002–130006) ' +
+    'относятся к ближайшей печи и отдельными строками не выводятся.</div>';
+}
+
+function renderInfo() {
+  const d = DATA;
+  const cnt = d.counts || {};
+  const hidden = d.hidden || {};
+  const rows = Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a]).map(k =>
+    '<tr><td>' + esc(k) + '</td><td class="mono">' + esc(cnt[k]) + '</td></tr>').join('');
+  const skip = [];
+  if (hidden.city) skip.push('города игроков — ' + hidden.city);
+  if (hidden.unit) skip.push('отряды — ' + hidden.unit);
+  if (hidden.resource) skip.push('ресурсные точки — ' + hidden.resource);
+
+  $('pInfo').innerHTML =
+    '<table>' +
+    '<tr><th>Показатель</th><th>Значение</th></tr>' +
+    '<tr><td>Формат файла</td><td class="mono">' + esc(d.format || '—') + '</td></tr>' +
+    '<tr><td>Сервер</td><td class="mono">' + esc(d.srv || '—') + '</td></tr>' +
+    '<tr><td>Скан</td><td class="mono">' + esc(fmtTime(d.scan_at) || '—') + '</td></tr>' +
+    '<tr><td>Файл создан</td><td class="mono">' + esc(d.generated || '—') + '</td></tr>' +
+    '<tr><td>Данные прочитаны</td><td class="mono">' +
+      esc(new Date(d._loaded).toLocaleString('ru-RU')) + '</td></tr>' +
+    '</table>' +
+    '<div class="hint">Что в файле по видам объектов:</div>' +
+    '<table><tr><th>Вид</th><th>Штук</th></tr>' + rows + '</table>' +
+    (skip.length ? '<div class="hint">Не выводятся на карту и в таблицы: ' +
+      esc(skip.join(', ')) + '. Они не дают бустов и только зашумляют схему.</div>' : '') +
+    '<div class="hint">Буст захвата не приходит в сетевом пакете: два города одного ' +
+    'тира совпадают по всем полям пакета, но дают разные бусты. Поэтому буст стоит ' +
+    'только там, где подтверждён окном этого города. Иначе показаны варианты тира.</div>';
+}
+
+function renderAll() {
+  renderHeader();
+  renderCards();
+  renderLegend();
+  renderTables();
+  draw();
+}
+
+/* ─────────── события страницы ─────────── */
+
+$('btnReload').addEventListener('click', async () => {
+  const b = $('btnReload');
+  b.disabled = true;
+  b.textContent = 'Читаю…';
+  try {
+    apply(await loadFrom(CFG.dataUrl), 'data.json');
+    b.textContent = 'Обновлено';
+  } catch (e) {
+    showStatus('не удалось обновить: ' + e.message, 'err');
+    b.textContent = 'Обновить';
+  }
+  setTimeout(() => { b.disabled = false; b.textContent = 'Обновить'; }, 1200);
+});
+
+$('btnRaw').addEventListener('click', () => {
+  window.open(CFG.dataUrl, '_blank', 'noopener');
+});
+
+$('file').addEventListener('change', ev => {
+  const f = ev.target.files && ev.target.files[0];
+  if (f) readLocal(f);
+});
+
+function readLocal(file) {
+  const fr = new FileReader();
+  fr.onload = () => {
+    try {
+      apply(JSON.parse(String(fr.result)), file.name);
+    } catch (e) {
+      showStatus('файл не разобран: ' + e.message, 'err');
+    }
+  };
+  fr.onerror = () => showStatus('файл не прочитан', 'err');
+  fr.readAsText(file, 'utf-8');
+}
+
+['dragenter', 'dragover'].forEach(t => document.addEventListener(t, ev => {
+  if (!ev.dataTransfer || !Array.from(ev.dataTransfer.types || []).includes('Files')) return;
+  ev.preventDefault();
+  $('drop').classList.add('on', 'over');
+}));
+document.addEventListener('dragleave', ev => {
+  if (ev.relatedTarget === null) $('drop').classList.remove('over');
+});
+document.addEventListener('drop', ev => {
+  if (!ev.dataTransfer || !ev.dataTransfer.files || !ev.dataTransfer.files.length) return;
+  ev.preventDefault();
+  $('drop').classList.remove('over');
+  readLocal(ev.dataTransfer.files[0]);
+});
+
+// Автообновление: страница, открытая на телефоне, сама подхватит
+// свежий скан после 05:05 — без перезагрузки и без кнопки.
+setInterval(() => {
+  if (document.hidden) return;
+  loadFrom(CFG.dataUrl).then(j => {
+    const prev = DATA && (DATA.scan_at || DATA.generated);
+    const next = j.scan_at || j.generated;
+    if (prev !== next) {
+      apply(j, 'data.json');
+      if (VIEW.fitted) fitView(); else draw();
+    }
+  }).catch(() => {});
+}, CFG.refreshMs);
+
+bindTabs();
+renderLegend();
+boot();
+</script>
+</body>
+</html>
