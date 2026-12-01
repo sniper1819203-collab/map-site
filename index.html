@@ -492,11 +492,21 @@ function apply(j, srcName) {
   try { want = new URLSearchParams(location.search).get('view'); } catch (e) {}
   let saved = null;
   try { saved = localStorage.getItem('tiles'); } catch (e) {}
-  if (want === 'tiles' || (want == null && saved === '1')) {
-    TILE.on = true;
-  } else if (want === 'schema') {
-    TILE.on = false;
-  }
+  // ПО УМОЛЧАНИЮ — ПЛИТКИ.
+  //
+  // Первая версия открывала схему и ждала нажатия кнопки «плитки». Человек,
+  // который просил именно этот формат, открывал ссылку, видел старые
+  // кружки со звёздами и справедливо писал «всё так же осталось». Формат,
+  // ради которого всё делалось, не должен прятаться за кнопкой.
+  //
+  // Схема остаётся доступна: ?view=schema или одно нажатие — и выбор
+  // запомнится, больше к нему не вернёмся.
+  let on = true;
+  if (want === 'schema') on = false;
+  else if (want === 'tiles') on = true;
+  else if (saved === '0') on = false;
+  else if (saved === '1') on = true;
+  TILE.on = on;
   const _bt = $('btnTiles');
   if (_bt) _bt.classList.toggle('on', TILE.on);
   renderAll();
@@ -1158,7 +1168,14 @@ function drawTiles(g, W, H) {
   // две нижние плитки с названиями. Размер плитки меняется колесом и
   // перетаскиванием — кнопки там лишние.
   document.querySelectorAll('.zoom').forEach(z => { z.style.visibility = 'hidden'; });
-  tileFit();
+  // СЕТКУ НЕ ПЕРЕСЧИТЫВАЕМ НА КАЖДОМ КАДРЕ.
+  //
+  // Раньше здесь стоял tileFit(). А tileFit() заново выставляет TILE.px/
+  // TILE.py в центр или в угол — то есть КАЖДЫЙ draw() откатывал только
+  // что сделанную панораму. Перетаскивание карты не работало вовсе:
+  // тащишь мышью, а сетка стоит. Теперь подгонка размеров — только при
+  // открытии, смене размера окна и кнопке «вся карта».
+  if (!TILE.s) tileFit();
   const s = TILE.s;
   const cells = L.cells;
   const narrow = s < 118;
@@ -1483,13 +1500,17 @@ function selectItem(kind, no, scrollTo) {
 function centerOn(x, y) {
   if (TILE.on) {
     // В плиточном режиме центр — это середина нужной плитки.
+    //
+    // Здесь стояли две лишние строки, которые писали в VIEW._tx/_ty.
+    // Никакого эффекта они не давали (эти поля никто не читает),
+    // но создавали видимость, что в плитках есть ещё какое-то
+    // смещение кроме TILE.px/TILE.py — и мешали разбираться,
+    // почему не работает перетаскивание.
     const p = tileScreen(x, y);
     const cv = $('cv');
     if (!p || !cv) return;
-    VIEW._tx = (VIEW._tx || 0) + (cv.clientWidth / 2 - (p[0] + TILE.s / 2));
-    VIEW._ty = (VIEW._ty || 0) + (cv.clientHeight / 2 - (p[1] + TILE.s / 2));
-    TILE.px += (cv.clientWidth / 2 - (p[0] + TILE.s / 2));
-    TILE.py += (cv.clientHeight / 2 - (p[1] + TILE.s / 2));
+    TILE.px += cv.clientWidth / 2 - (p[0] + TILE.s / 2);
+    TILE.py += cv.clientHeight / 2 - (p[1] + TILE.s / 2);
     draw();
     return;
   }
