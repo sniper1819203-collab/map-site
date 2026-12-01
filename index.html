@@ -37,6 +37,10 @@ header{
 }
 .pill.ok{background:#e7f6ec;color:var(--green);border-color:#bde5c8}
 .pill.warn{background:#fdf3e3;color:var(--amber);border-color:#f3ddb5}
+/* v31.514: переключатель вида. Плитки — формат самой игры, поэтому
+   кнопка живёт в шапке рядом с «данные» и запоминается в localStorage. */
+#btnTiles.on{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+#btnTiles.on:hover{background:var(--accent2)}
 .pill.err{background:#fdeaea;color:var(--red);border-color:#f5c9c9}
 .spacer{flex:1 1 auto}
 button{
@@ -270,6 +274,7 @@ aside{
   <div class="brand">Карта мира <span id="srvLabel"></span></div>
   <div class="statusbar" id="meta"></div>
   <div class="spacer"></div>
+  <button id="btnTiles" title="Плиточный вид, как карта в игре">плитки</button>
   <button id="btnRaw" title="Открыть файл данных как есть">данные</button>
   <button id="btnReload" class="primary" title="Перечитать файл данных">Обновить</button>
 </header>
@@ -474,8 +479,33 @@ function apply(j, srcName) {
   $('drop').classList.remove('on');
   $('banner').classList.remove('on');
   numberObjects();
+  // Восстанавливаем выбранный вид: плитки или схема.
+  // Приоритет: явный параметр в ссылке → запомненный выбор → схема.
+  // Параметр нужен, чтобы можно было послать человеку ссылку сразу на
+  // плиточный вид: ?view=tiles
+  //
+  // ВАЖНО: ссылка и localStorage читаются РАЗДЕЛЬНО. С диска (file://)
+  // обращение к localStorage бросает SecurityError, и если оба чтения
+  // стоят в одном try — исключение от хранилища отменяло и разбор
+  // ссылки, то есть ?view=tiles не работал вовсе.
+  let want = null;
+  try { want = new URLSearchParams(location.search).get('view'); } catch (e) {}
+  let saved = null;
+  try { saved = localStorage.getItem('tiles'); } catch (e) {}
+  if (want === 'tiles' || (want == null && saved === '1')) {
+    TILE.on = true;
+  } else if (want === 'schema') {
+    TILE.on = false;
+  }
+  const _bt = $('btnTiles');
+  if (_bt) _bt.classList.toggle('on', TILE.on);
   renderAll();
-  fitView();
+  // В плиточном режиме начинаем с ЦЕНТРА КАРТЫ, а не с левого верхнего
+  // угла. Центр — это штаб альянса (плитка уровня 7), главный ориентир:
+  // от него видно кольца с раскопками и городами. Без этого человек
+  // при открытии видел верхний левый угол и должен был сам тащить карту.
+  if (TILE.on) { tileFit(); tileCenterHub(); draw(); }
+  else fitView();
 }
 
 function tierClass(t) {
@@ -872,6 +902,415 @@ function grid(g, W, H, narrow) {
   }
 }
 
+// ══ ПЛИТОЧНЫЙ ВИД: КАК КАРТА В САМОЙ ИГРЕ (v31.514) ══════════════════════
+// На скриншотах 215623–215706 карта — это РОВНАЯ СЕТКА КВАДРАТНЫХ ПЛИТОК.
+// В каждой:
+//   • в левом верхнем углу — ОРАНЖЕВЫЙ БЕЙДЖ С УРОВНЕМ (1..7);
+//   • справа от него — БЕЛАЯ ПЛАШКА С НАЗВАНИЕМ постройки;
+//   • по центру — изометрическое здание;
+//   • внизу — тёмная подпись тега альянса, чья это территория;
+//   • плитка уровня 7 (штаб альянса) залита серым.
+//
+// ЧТО ИЗ ЭТОГО МОЖНО СДЕЛАТЬ ТОЧНО, А ЧТО ПРИБЛИЗИТЕЛЬНО:
+//   точно — сетка, бейджи уровней, названия, цвета, номера/координаты;
+//   приблизительно — САМИ ЗДАНИЯ. В пакете карты нет ни картинок, ни
+//   изометрии: сервер отдаёт только координаты и тип объекта. Поэтому
+//   здание рисуется схематично по уровню (силуэт растёт с уровнем), а не
+//   картинкой из игры — и на плитке это подписано. Выдавать рисунок за
+//   ассет игры нельзя: внешне он будет похож, но это не он.
+const TILE = {on: false, px: 0, py: 0, s: 0};
+
+// Цвета бейджа и заливки — с кадров игры.
+const LV_BADGE = '#e08a2b';       // оранжевый бейдж уровня
+const LV_BADGE_D = '#b96c16';     // его тёмная кромка
+const TILE_BG = '#dfe6f2';        // обычная плитка
+const TILE_BG_HUB = '#c9cfdb';    // плитка штаба — залита серым
+
+function tileSize() {
+  // Размер плитки по умолчанию. 150 px — не случайное число: самое
+  // длинное название «Гарнизонная казарма» при шрифте 11 px занимает
+  // около 118 px, и вместе с бейджем уровня (23 px) и отступами это
+  // ровно 150. Меньше — и названия превращаются в «Гарнизонная ка…».
+  const cv = $('cv');
+  const w = cv ? cv.clientWidth : 900;
+  return w < 600 ? 120 : 170;
+}
+
+function tileLayout() {
+  // Позиции всех плиток на экране. Берём ГОТОВЫЕ клетки из данных
+  // (cells), а не досчитываем: уровни раскопок считает build_json по
+  // кольцам, и второй расчёт в браузере мог бы с ним разойтись.
+  const cells = (DATA && DATA.cells) || [];
+  if (!cells.length) return null;
+  const xs = [...new Set(cells.map(c => c.x))].sort((a, b) => a - b);
+  const ys = [...new Set(cells.map(c => c.y))].sort((a, b) => a - b);
+  const ix = new Map(xs.map((v, i) => [v, i]));
+  const iy = new Map(ys.map((v, i) => [v, i]));
+  return {cells, xs, ys, ix, iy};
+}
+
+function tileFit() {
+  const L = tileLayout();
+  const cv = $('cv');
+  if (!L || !cv || !cv.clientWidth) return;
+  const W = cv.clientWidth, H = cv.clientHeight;
+  const pad = 10;
+  // Считаем, сколько дал бы «вписать всё в экран».
+  const fitW = (W - pad * 2) / L.xs.length;
+  const fitH = (H - pad * 2) / L.ys.length;
+  const fit = Math.min(fitW, fitH);
+
+  // ВАЖНО: не сжимаем плитку ниже читаемого минимума.
+  //
+  // Первая версия честно вписывала всю сетку 13×6 в экран — и на
+  // 1440 px плитка получалась 74 px. В таком размере НЕ ВИДНО НАЗВАНИЯ
+  // постройки: белая плашка либо не рисуется, либо в неё влезает
+  // «Мельни…» из четырёх букв. А название — половина смысла плитки
+  // (на скриншотах игры именно оно главное после уровня).
+  //
+  // Поэтому ниже порога плитка держится на минимуме, а сетка становится
+  // ШИРЕ экрана: её тянут мышью или пальцем — ровно как карту в игре.
+  //
+  // Минимум разный для телефона и компьютера. На 390 px экране плитка
+  // 168 px даёт всего две колонки и третья обрезана — верёвка плиток без
+  // края. 120 px даёт три колонки с полями и целым названием у коротких
+  // («Зал совета», «Мельничное…»), а длинные ужимаются шрифтом.
+  const MIN_READABLE = W < 600 ? 120 : 168;
+  const s0 = tileSize();
+  TILE.s = Math.max(MIN_READABLE, Math.min(s0, Math.floor(fit))) ;
+  // Если сетка больше экрана — начинаем с левого верхнего угла с отступом,
+  // иначе — центрируем.
+  const gw = TILE.s * L.xs.length, gh = TILE.s * L.ys.length;
+  TILE.px = gw <= W ? (W - gw) / 2 : pad;
+  TILE.py = gh <= H ? (H - gh) / 2 : pad;
+}
+
+// Ставим штаб в середину экрана. Если штаба в данных нет — остаётся
+// левый верхний угол (tileFit уже так и сделал).
+//
+// ВАЖНО ПРО РАЗМЕРЫ: всё это в координатах КАНВАСА, а не страницы.
+// Канвас ограничен своим контейнером (ширина экрана), и менять его
+// размер из JS нельзя — первая попытка задать плиточному режиму
+// отдельную высоту через CSS дала горизонтальный скролл на телефоне:
+// документ стал шире окна. Поэтому здесь только сдвиг сетки, а размер
+// плитки задаёт tileFit.
+function tileCenterHub() {
+  const L = tileLayout();
+  const cv = $('cv');
+  if (!L || !cv) return;
+  const hub = L.cells.find(c => c.kind === 'king_city');
+  if (!hub) return;
+  const col = L.ix.get(hub.x), row = L.iy.get(hub.y);
+  if (col == null || row == null) return;
+  TILE.px = cv.clientWidth / 2 - (col + 0.5) * TILE.s;
+  TILE.py = cv.clientHeight / 2 - (row + 0.5) * TILE.s;
+}
+
+function tileScreen(x, y) {
+  const L = tileLayout();
+  if (!L) return null;
+  const cx = L.ix.get(x), cy = L.iy.get(y);
+  if (cx == null || cy == null) return null;
+  return [TILE.px + cx * TILE.s, TILE.py + cy * TILE.s];
+}
+
+// Тег альянса в точке — из территорий. На кадрах игры подпись стоит
+// ПО ЦЕНТРУ плитки и означает, кто владеет этой землёй.
+function allyAt(x, y) {
+  const hs = (DATA && DATA.hulls) || [];
+  for (const h of hs) {
+    const pts = h.points || [];
+    if (pts.length < 3) continue;
+    // Точка внутри выпуклого контура — по знаку векторного произведения.
+    let inside = true, sign = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i], b = pts[(i + 1) % pts.length];
+      const cr = (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]);
+      if (Math.abs(cr) < 1e-9) continue;
+      if (sign === 0) sign = Math.sign(cr);
+      else if (Math.sign(cr) !== sign) { inside = false; break; }
+    }
+    if (inside) return h.alliance;
+  }
+  return null;
+}
+
+// Схематичное здание: чем выше уровень, тем больше ярусов и шпилей.
+// Это НЕ ассет игры, а рисунок по геометрии — см. комментарий выше.
+//
+// Силуэт различается по ТИПУ, как на кадрах: у деревни и поместья
+// низкая кровля, у цитаделей — ступенчатые ярусы со шпилем, у раскопок —
+// развалины без крыши. По одному силуэту уже видно, что перед тобой.
+function drawBuilding(g, cx, cy, w, level, kind) {
+  const base = Math.min(w * 0.52, 62);
+  const h = base * 0.46;
+  g.save();
+  g.translate(cx, cy);
+  const fill = '#eef1f6';
+  const side = '#d3d9e4';       // боковая грань — темнее верхней
+  const edge = '#98a2b4';
+
+  // ── основание: изометрический ромб ──
+  g.beginPath();
+  g.moveTo(0, -h * 0.55);
+  g.lineTo(base * 0.5, 0);
+  g.lineTo(0, h * 0.55);
+  g.lineTo(-base * 0.5, 0);
+  g.closePath();
+  g.fillStyle = '#dde3ed'; g.fill();
+  g.strokeStyle = edge; g.lineWidth = 1; g.stroke();
+
+  // Объёмный блок: верхняя площадка + две видимые грани.
+  function block(bw, bh, y0) {
+    const hw = bw / 2, hh = bw * 0.26;
+    // левая грань
+    g.beginPath();
+    g.moveTo(-hw, y0);
+    g.lineTo(0, y0 + hh);
+    g.lineTo(0, y0 + hh - bh);
+    g.lineTo(-hw, y0 - bh);
+    g.closePath();
+    g.fillStyle = side; g.fill(); g.strokeStyle = edge; g.stroke();
+    // правая грань
+    g.beginPath();
+    g.moveTo(hw, y0);
+    g.lineTo(0, y0 + hh);
+    g.lineTo(0, y0 + hh - bh);
+    g.lineTo(hw, y0 - bh);
+    g.closePath();
+    g.fillStyle = '#e4e9f1'; g.fill(); g.strokeStyle = edge; g.stroke();
+    // верх
+    g.beginPath();
+    g.moveTo(0, y0 - bh - hh);
+    g.lineTo(hw, y0 - bh);
+    g.lineTo(0, y0 - bh + hh);
+    g.lineTo(-hw, y0 - bh);
+    g.closePath();
+    g.fillStyle = fill; g.fill(); g.strokeStyle = edge; g.stroke();
+  }
+
+  if (kind === 'excavation') {
+    // Раскопки: несколько низких срубов без крыши — как на кадрах.
+    block(base * 0.34, base * 0.20, -h * 0.05);
+    block(base * 0.26, base * 0.15, h * 0.18);
+    g.translate(-base * 0.22, -h * 0.10);
+    block(base * 0.20, base * 0.13, 0);
+    g.restore();
+    return;
+  }
+
+  // Ярусы: у 2 — один, у 6 — три со шпилем. Уровень читается силуэтом
+  // даже когда подпись скрыта.
+  const tiers = Math.max(1, Math.min(3, (level || 1) - 1));
+  let yb = -h * 0.05;
+  for (let i = 0; i < tiers; i++) {
+    const k = 1 - i * 0.26;
+    block(base * 0.62 * k, base * 0.26 * k, yb);
+    yb -= base * 0.22 * k + base * 0.02;
+  }
+  if ((level || 0) >= 5) {
+    // шпиль
+    g.beginPath();
+    g.moveTo(0, yb - base * 0.30);
+    g.lineTo(base * 0.10, yb);
+    g.lineTo(-base * 0.10, yb);
+    g.closePath();
+    g.fillStyle = fill; g.fill(); g.strokeStyle = edge; g.stroke();
+  }
+  g.restore();
+}
+
+function drawTiles(g, W, H) {
+  // ПЛИТОЧНЫЙ ВИД. Возвращает true, если нарисовал: тогда обычная схема
+  // со звёздами и ромбами уже не нужна.
+  const L = tileLayout();
+  if (!L) {
+    // СТАРЫЕ ДАННЫЕ. Плитки появились в v31.514, а data.json на сайте
+    // мог остаться от прошлой версии. Без этого сообщения кнопка
+    // «плитки» просто не делала бы ничего — выглядела бы сломанной.
+    const cv = $('cv');
+    if (cv) {
+      g.fillStyle = '#eef2f8';
+      g.fillRect(0, 0, W, H);
+      g.fillStyle = '#5b6472';
+      g.textAlign = 'center';
+      g.font = '600 15px -apple-system,Segoe UI,sans-serif';
+      g.fillText('В этих данных нет плиток', W / 2, H / 2 - 26);
+      g.font = '400 13px -apple-system,Segoe UI,sans-serif';
+      g.fillStyle = '#7a8494';
+      g.fillText('Плитки появились в версии v31.514.', W / 2, H / 2 + 2);
+      g.fillText('Нужен новый скан с публикацией:', W / 2, H / 2 + 22);
+      g.fillStyle = '#2d6cdf';
+      g.fillText('publish_map.bat', W / 2, H / 2 + 42);
+      g.fillStyle = '#7a8494';
+      g.fillText('А пока нажмите «плитки» ещё раз — откроется схема.',
+                 W / 2, H / 2 + 66);
+      g.textAlign = 'start';
+    }
+    return true;
+  }
+  // Легенда слоёв и подписи «Слои карты» относятся к СХЕМЕ: в плитках
+  // слои неотключаемые (клетка либо есть, либо нет) — и висеть поверх
+  // карты ей незачем.
+  const lg = $('legend');
+  if (lg) lg.style.visibility = 'hidden';
+  // Кнопки зума тоже убираем: в плитках они стоят в углу и закрывают
+  // две нижние плитки с названиями. Размер плитки меняется колесом и
+  // перетаскиванием — кнопки там лишние.
+  document.querySelectorAll('.zoom').forEach(z => { z.style.visibility = 'hidden'; });
+  tileFit();
+  const s = TILE.s;
+  const cells = L.cells;
+  const narrow = s < 118;
+  const fsName = Math.max(10, Math.round(s * 0.075));
+  const fsBadge = Math.max(11, Math.round(s * 0.095));
+  const fsAlly = Math.max(10, Math.round(s * 0.09));
+
+  // фон под сеткой
+  g.fillStyle = '#cdd6e4';
+  g.fillRect(0, 0, W, H);
+
+  for (const c of cells) {
+    const p = tileScreen(c.x, c.y);
+    if (!p) continue;
+    const [tx, ty] = p;
+    const isHub = c.kind === 'king_city';
+    const sel = SEL && SEL.kind === kindOf(c) && selNo(c) === SEL.no;
+
+    // ── плитка ──
+    g.fillStyle = isHub ? TILE_BG_HUB : TILE_BG;
+    g.fillRect(tx + 1, ty + 1, s - 2, s - 2);
+    g.strokeStyle = '#b6c0d0';
+    g.lineWidth = 1;
+    g.strokeRect(tx + 0.5, ty + 0.5, s - 1, s - 1);
+    if (sel) {
+      g.strokeStyle = '#2563eb';
+      g.lineWidth = 3;
+      g.strokeRect(tx + 2, ty + 2, s - 4, s - 4);
+    }
+
+    // ── здание по центру ──
+    drawBuilding(g, tx + s / 2, ty + s * 0.56, s, c.level, c.kind);
+
+    // ── оранжевый бейдж уровня (левый верхний угол) ──
+    if (c.level != null) {
+      const bw = Math.max(14, Math.round(s * 0.15));
+      const bh = Math.max(15, Math.round(s * 0.155));
+      const bx = tx + Math.max(4, s * 0.035);
+      const by = ty + Math.max(4, s * 0.035);
+      g.beginPath();
+      const r = 3;
+      g.moveTo(bx + r, by);
+      g.lineTo(bx + bw, by);
+      g.lineTo(bx + bw, by + bh - r);
+      g.lineTo(bx + bw - r, by + bh);
+      g.lineTo(bx, by + bh);
+      g.lineTo(bx, by + r);
+      g.closePath();
+      g.fillStyle = LV_BADGE; g.fill();
+      g.strokeStyle = LV_BADGE_D; g.lineWidth = 1; g.stroke();
+      g.fillStyle = '#fff';
+      g.font = '700 ' + fsBadge + 'px -apple-system,Segoe UI,sans-serif';
+      g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillText(String(c.level), bx + bw / 2, by + bh / 2 + 0.5);
+      g.textAlign = 'start'; g.textBaseline = 'alphabetic';
+    }
+
+    // ── белая плашка с названием (справа от бейджа) ──
+    const name = c.name || '';
+    if (name && s >= 96) {
+      const padX = Math.max(4, s * 0.04);
+      const plH = Math.max(13, Math.round(s * 0.135));
+      const left = tx + (c.level != null ? Math.max(4, s * 0.035) + Math.max(14, Math.round(s * 0.15)) + 3 : padX);
+      const maxW = tx + s - padX - left;
+      if (maxW > 16) {
+        let label = name;
+        // АВТОПОДБОР ШРИФТА. Названия бывают длинные («Гарнизонная
+        // казарма», «Раскопки цитадели»), а место справа от бейджа
+        // фиксировано. Вместо того чтобы резать до «Гарнизо…»,
+        // сначала пробуем ужать шрифт на 1–2 пункта: так название
+        // остаётся целым, а читаемость почти не страдает.
+        let fsz = fsName;
+        for (let tryFs = fsName; tryFs >= fsName - 3; tryFs--) {
+          fsz = tryFs;
+          g.font = '600 ' + tryFs + 'px -apple-system,Segoe UI,sans-serif';
+          if (g.measureText(label).width <= maxW - 8) break;
+        }
+        g.font = '600 ' + fsz + 'px -apple-system,Segoe UI,sans-serif';
+        // Обрезаем по фактической ширине, а не по числу символов.
+        if (g.measureText(label).width > maxW - 8) {
+          while (label.length > 2 &&
+                 g.measureText(label + '…').width > maxW - 8) {
+            label = label.slice(0, -1);
+          }
+          label += '…';
+        }
+        const wLabel = Math.min(maxW, g.measureText(label).width + 8);
+        const py = ty + Math.max(4, s * 0.035);
+        g.fillStyle = 'rgba(255,255,255,0.94)';
+        g.beginPath();
+        g.moveTo(left + 4, py);
+        g.lineTo(left + wLabel, py);
+        g.lineTo(left + wLabel, py + plH - 3);
+        g.lineTo(left + wLabel - 3, py + plH);
+        g.lineTo(left, py + plH);
+        g.lineTo(left, py + 4);
+        g.closePath();
+        g.fill();
+        g.fillStyle = '#3d4553';
+        g.font = '600 ' + fsz + 'px -apple-system,Segoe UI,sans-serif';
+        g.textBaseline = 'middle';
+        g.fillText(label, left + 4, py + plH / 2 + 0.5);
+        g.textBaseline = 'alphabetic';
+      }
+    }
+
+    // ── подпись альянса внизу ──
+    const tag = isHub ? (allyAt(c.x, c.y) || null) : null;
+    const ally = tag || (isHub ? 'штаб' : null);
+    if (ally && s >= 88) {
+      g.font = '700 ' + fsAlly + 'px -apple-system,Segoe UI,sans-serif';
+      const aw = g.measureText(ally).width;
+      const ax = tx + s / 2, ay = ty + s - Math.max(9, s * 0.075);
+      g.fillStyle = 'rgba(40,44,52,0.78)';
+      g.beginPath();
+      const bx2 = ax - aw / 2 - 4, bh2 = fsAlly + 5;
+      g.rect(bx2, ay - bh2 / 2, aw + 8, bh2);
+      g.fill();
+      g.fillStyle = '#fff';
+      g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillText(ally, ax, ay + 0.5);
+      g.textAlign = 'start'; g.textBaseline = 'alphabetic';
+    }
+
+    // В хит-тест кладём ВСЮ плитку, а не точку: попасть в квадрат
+    // 100×100 пальцем легко, а в кружок 8 px — нет.
+    const k = kindOf(c);
+    MARS.push({kind: k, no: selNo(c), x: tx + s / 2, y: ty + s / 2,
+               r: s / 2 * 0.82, ref: c, tile: true,
+               box: [tx, ty, s, s]});
+  }
+  return true;
+}
+
+function kindOf(c) {
+  if (c.kind === 'king_city') return 'hub';
+  if (c.kind === 'excavation') return 'exc';
+  return 'city';
+}
+
+// Номера в плиточном режиме — те же, что в списках: “город 12» в
+// карточке и «12» на плитке — один и тот же объект.
+function selNo(c) {
+  if (c.kind === 'king_city') return 0;
+  if (c.kind === 'excavation') {
+    const e = (DATA.excavations || []).find(z => z.x === c.x && z.y === c.y);
+    return e ? e._no : null;
+  }
+  const g = (DATA.cities || []).find(z => z.x === c.x && z.y === c.y);
+  return g ? g._no : null;
+}
+
 function draw() {
   const cv = $('cv');
   if (!cv) return;
@@ -898,6 +1337,17 @@ function draw() {
   }
 
   const narrow = W < 600;
+  // v31.514: ПЛИТОЧНЫЙ ВИД. Если он включён, схема со звёздами и ромбами
+  // не рисуется вовсе — это ДВА РАЗНЫХ представления одной карты, и
+  // смешивать их на одном полотне значило бы получить кашу.
+  if (TILE.on && drawTiles(g, W, H)) return;
+  // Вернуть легенду и зум, если они были спрятаны плиточным режимом.
+  const _lg = $('legend');
+  if (_lg && _lg.style.visibility === 'hidden') _lg.style.visibility = '';
+  document.querySelectorAll('.zoom').forEach(z => {
+    if (z.style.visibility === 'hidden') z.style.visibility = '';
+  });
+
   grid(g, W, H, narrow);
 
   if (LAYERS.terr) (DATA.hulls || []).forEach(h => {
@@ -994,6 +1444,16 @@ function draw() {
 }
 
 function hitTest(px, py) {
+  // Плиточный режим: попадание по КВАДРАТУ, а не по кружку. Плитка —
+  // это и есть кнопка, и палец на телефоне попадает в неё целиком.
+  if (TILE.on) {
+    for (const m of MARS) {
+      const b = m.box;
+      if (b && px >= b[0] && px <= b[0] + b[2] &&
+          py >= b[1] && py <= b[1] + b[3]) return m;
+    }
+    return null;
+  }
   // Ближайший маркер в пределах радиуса. Города приоритетнее: они —
   // главное на карте, и мелкие точки не должны перехватывать клик.
   let best = null, bestD = Infinity;
@@ -1021,6 +1481,18 @@ function selectItem(kind, no, scrollTo) {
 }
 
 function centerOn(x, y) {
+  if (TILE.on) {
+    // В плиточном режиме центр — это середина нужной плитки.
+    const p = tileScreen(x, y);
+    const cv = $('cv');
+    if (!p || !cv) return;
+    VIEW._tx = (VIEW._tx || 0) + (cv.clientWidth / 2 - (p[0] + TILE.s / 2));
+    VIEW._ty = (VIEW._ty || 0) + (cv.clientHeight / 2 - (p[1] + TILE.s / 2));
+    TILE.px += (cv.clientWidth / 2 - (p[0] + TILE.s / 2));
+    TILE.py += (cv.clientHeight / 2 - (p[1] + TILE.s / 2));
+    draw();
+    return;
+  }
   const cv = $('cv');
   if (!cv) return;
   VIEW.ox = cv.clientWidth / 2 - x * VIEW.scale;
@@ -1046,6 +1518,28 @@ function bindItems(pane) {
 
 function tooltipHTML(m) {
   const o = m.ref;
+  if (m.tile) {
+    // ПЛИТОЧНЫЙ РЕЖИМ: карточка та же, но с уровнем и альянсом —
+    // на плитке виден только номер уровня, а хочется знать и название.
+    const lv = o.level != null
+      ? '<div class="k">уровень <b>' + esc(o.level) + '</b>' +
+        (o.level_name ? ' · ' + esc(o.level_name) : '') + '</div>'
+      : '';
+    if (o.kind === 'king_city') {
+      const tag = allyAt(o.x, o.y);
+      return '<div><b>Штаб альянса</b>' + (tag ? ' · [' + esc(tag) + ']' : '') + '</div>' +
+        lv + '<div class="k">' + esc(o.x) + ' / ' + esc(o.y) + '</div>';
+    }
+    if (o.kind === 'excavation') {
+      return '<div><b>Раскопки цитадели</b></div>' + lv +
+        (o.bonus ? '<div>' + esc(o.bonus) + '</div>' : '') +
+        '<div class="k">' + esc(o.x) + ' / ' + esc(o.y) + '</div>';
+    }
+    return '<div><b>' + esc(o.name) + '</b></div>' + lv +
+      (o.bonus ? '<div><b>' + esc(o.bonus) + '</b> ✓</div>'
+               : '<div class="k">бонус не подтверждён</div>') +
+      '<div class="k">' + esc(o.x) + ' / ' + esc(o.y) + '</div>';
+  }
   if (m.kind === 'city') {
     const b = o.bonus
       ? '<div><b>' + esc(o.bonus) + '</b> ✓</div>'
@@ -1080,8 +1574,14 @@ function initEvents() {
   cv.addEventListener('mousemove', ev => {
     if (drag) {
       const [px, py] = pos(ev);
-      VIEW.ox += px - drag.x;
-      VIEW.oy += py - drag.y;
+      // В плиточном режиме двигаем саму сетку (TILE), а не мировые
+      // координаты: плитки не масштабируются — они и так уже подобраны
+      // под экран, и ломать их размер зумом значило бы потерять подписи.
+      if (TILE.on) { TILE.px += px - drag.x; TILE.py += py - drag.y; }
+      else {
+        VIEW.ox += px - drag.x;
+        VIEW.oy += py - drag.y;
+      }
       drag.x = px; drag.y = py;
       tip.style.display = 'none';
       draw();
@@ -1130,8 +1630,11 @@ function initEvents() {
   cv.addEventListener('touchmove', ev => {
     if (!t0 || ev.touches.length !== 1) return;
     const [px, py] = pos(ev);
-    VIEW.ox += px - t0.x;
-    VIEW.oy += py - t0.y;
+    if (TILE.on) { TILE.px += px - t0.x; TILE.py += py - t0.y; }
+    else {
+      VIEW.ox += px - t0.x;
+      VIEW.oy += py - t0.y;
+    }
     tMoved += Math.abs(px - t0.x) + Math.abs(py - t0.y);
     t0 = {x: px, y: py};
     ev.preventDefault();
@@ -1162,7 +1665,25 @@ function initEvents() {
   document.querySelectorAll('.zoom button').forEach(b => {
     b.addEventListener('click', () => {
       const z = b.dataset.z;
-      if (z === 'fit') { fitView(); return; }
+      if (z === 'fit') {
+        if (TILE.on) { tileFit(); draw(); } else fitView();
+        return;
+      }
+      if (TILE.on) {
+        // В плиточном режиме «+/−» меняют размер плитки в разумных
+        // пределах: от 64 до 190 px. Меньше — не читается, больше — на
+        // экран влезают две с половиной плитки.
+        const before = TILE.s;
+        TILE.s = Math.max(64, Math.min(190,
+          Math.round(before * (z === 'in' ? 1.2 : 1 / 1.2))));
+        const cv2 = $('cv');
+        if (cv2) {
+          TILE.px -= (TILE.s - before) * 0.5;
+          TILE.py -= (TILE.s - before) * 0.5;
+        }
+        draw();
+        return;
+      }
       const cv2 = $('cv');
       const cx = cv2.clientWidth / 2, cy = cv2.clientHeight / 2;
       const before = toWorld(cx, cy);
@@ -1207,6 +1728,17 @@ function initEvents() {
   $('sort').addEventListener('change', ev => {
     SORT.cities = ev.target.value;
     renderCities();
+  });
+
+  $('btnTiles').addEventListener('click', () => {
+    TILE.on = !TILE.on;
+    $('btnTiles').classList.toggle('on', TILE.on);
+    // Выбор запоминается: кто смотрит карту плитками — смотрит её так
+    // и в следующий раз, и заставлять его нажимать кнопку каждый раз
+    // незачем.
+    try { localStorage.setItem('tiles', TILE.on ? '1' : '0'); } catch (e) {}
+    MARS = [];
+    if (TILE.on) { tileFit(); tileCenterHub(); draw(); } else { fitView(); }
   });
 
   $('btnReload').addEventListener('click', async () => {
@@ -1258,7 +1790,11 @@ function initEvents() {
   let rt = null;
   window.addEventListener('resize', () => {
     clearTimeout(rt);
-    rt = setTimeout(() => { if (VIEW.fitted) fitView(); else draw(); }, 120);
+    rt = setTimeout(() => {
+      if (TILE.on) { tileFit(); draw(); }
+      else if (VIEW.fitted) fitView();
+      else draw();
+    }, 120);
   });
 }
 
