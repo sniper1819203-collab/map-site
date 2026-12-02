@@ -106,6 +106,25 @@ canvas.drag{cursor:grabbing}
 .legend .d{width:10px;height:10px;transform:rotate(45deg);display:inline-block;border-radius:2px}
 .legend .s{width:12px;height:12px;display:inline-block;border-radius:3px}
 .legend .ln{width:16px;border-top:2px dashed var(--terr);display:inline-block}
+/* СВОДКА «ЧЬЯ ЗЕМЛЯ» — полоса под счётчиками.
+   Тег слева, полоса в середине, числа справа. Ширина полосы — доля от
+   самого крупного альянса, поэтому соотношение видно сразу. */
+.ally-board{padding:0 12px 10px;display:flex;flex-direction:column;gap:5px}
+.ally-board.empty{font-size:12px;color:var(--dim2);line-height:1.4;padding-top:2px}
+.ally-title{font-size:11.5px;font-weight:700;color:var(--dim);
+  text-transform:uppercase;letter-spacing:.04em;margin-bottom:1px}
+.ally-row{display:flex;align-items:center;gap:7px;font-size:12px}
+.ally-tag{color:#fff;border-radius:4px;padding:1px 6px;font-weight:700;
+  font-size:11.5px;white-space:nowrap;min-width:42px;text-align:center}
+.ally-bar{flex:1;height:7px;background:var(--panel2);border-radius:4px;
+  overflow:hidden;position:relative}
+.ally-bar i{display:block;height:100%;border-radius:4px}
+.ally-n{font-weight:600;color:var(--text);font-size:11.5px;
+  white-space:nowrap;letter-spacing:-.01em}
+.ally-sub{color:var(--dim2);font-weight:400;margin-left:5px}
+
+/* ally: светлый квадрат земли — тот же вид, что заливка плитки */
+.legend .sq{width:12px;height:12px;display:inline-block;border-radius:3px}
 .legend .note{font-size:11px;color:var(--dim2);margin-top:2px;line-height:1.4;grid-column:1/-1}
 .zoom{position:absolute;right:14px;bottom:14px;display:flex;flex-direction:column;gap:6px}
 .zoom button{
@@ -414,6 +433,10 @@ const SORT = {cities: 'tier', q: ''};
 // выключить, чтобы остались только нужные.
 const LAYERS = {
   exc: true, furn: true, terr: true,
+  // ally (v31.525): заливка плиток цветом альянса — «чья земля».
+  // Включена по умолчанию: это и есть захват, ради которого карту
+  // открывают. Выключается в легенде, когда нужно увидеть кольца уровней.
+  ally: true,
   tiers: {30: true, 40: true, 60: true, 80: true, 100: true},
 };
 function cityVisible(c) {
@@ -556,6 +579,9 @@ function apply(j, srcName) {
     throw new Error('в файле нет полей cities/excavations/furnaces');
   }
   DATA = j;
+  // Кэш владельцев плиток привязан к данным: новый файл — новый расчёт.
+  // Без сброса страница после «Обновить» показывала бы прежние захваты.
+  window.__OWNERS_CACHE = null;
   DATA._src = srcName;
   DATA._loaded = Date.now();
   // После ошибки загрузки легенда и зум были спрятаны — вернуть их.
@@ -691,13 +717,35 @@ function mergeCatalog() {
 
   // ПЕЧИ: к каталогу прибавляем прочность из скана, если она свежее.
   // В каталоге снимок на момент скриншота, в скане — на момент скана.
+  //
+  // ВТОРОЕ ЧИСЛО ПРОЧНОСТИ (v31.527). В игре строка ВСЕГДА дробь:
+  // «24627/200000» у повреждённой печи, «200000/200000» у целой.
+  // В каталоге есть ОБА числа (hp = максимум, hp_cur = текущая), но в
+  // карточку уезжало только текущее — и человек видел «200000» без
+  // понимания, цела печь или нет. Теперь в объекте едут оба:
+  //   hp      — текущая прочность (свежая из скана, иначе из каталога);
+  //   hp_max  — максимум из каталога.
+  // Пакет карты отдаёт f301.13 = 200000 и на всех шести печах во всех
+  // 24 дампах там ровно 200000 — то есть это МАКСИМУМ, а не текущая.
+  // Поэтому при расхождении текущей и максимума текущая берётся из
+  // каталога, а из пакета берётся только максимум.
   for (const f of (DATA.furnaces || [])) {
     const c = (CAT.furnaces || []).find(z => z.x === f.x && z.y === f.y);
     if (c) {
       if (c.tag) f.tag = c.tag;
       if (c.troops != null) f.troops = c.troops;
       if (c.status) f.status = c.status;
-      if (c.hp_cur != null && !f.hp) f.hp = c.hp_cur;
+      if (c.hp != null) f.hp_max = c.hp;
+      if (c.hp_cur != null) {
+        // Скан даёт 200000 всегда — это максимум, не текущая (см. выше).
+        // Если каталог знает меньше, значит печь повреждена, и честно
+        // показать надо как раз меньшее число.
+        const scanHp = Number(f.hp);
+        const cur = Number(c.hp_cur);
+        f.hp = (isFinite(scanHp) && isFinite(cur))
+          ? Math.min(scanHp, cur)
+          : (isFinite(cur) ? cur : f.hp);
+      }
     }
   }
 
@@ -709,7 +757,7 @@ function mergeCatalog() {
     DATA.furnaces = DATA.furnaces || [];
     DATA.furnaces.push({
       x: c.x, y: c.y, alliance: c.tag, owner: c.name,
-      level: c.level || 1, hp: c.hp_cur || null,
+      level: c.level || 1, hp: c.hp_cur || null, hp_max: c.hp || null,
       parts: 0, troops: c.troops, status: c.status, fromCatalog: true,
     });
   }
@@ -779,7 +827,55 @@ function renderCards() {
   ];
   $('cards').innerHTML = items.map(it =>
     '<div class="tile"><div class="n">' + esc(fmtNum(it.n)) + '</div>' +
-    '<div class="t">' + it.t + '</div></div>').join('');
+    '<div class="t">' + it.t + '</div></div>').join('') + allyBoard(d);
+}
+
+// СВОДКА «КТО СКОЛЬКО ЗАНЯЛ» (v31.525). Отдельной строкой под счётчиками,
+// а не четвёртой плиткой: плитки показывают «что на карте», а эта полоса
+// отвечает на другой вопрос — «чья она».
+//
+// Это единственное место, где видны альянсы БЕЗ своей печи. Оболочки
+// территорий строятся вокруг печи, и ALFA на скане 02.12 в них не попала
+// вовсе — при 261 городе на карте. По плиткам она первая.
+function allyBoard(d) {
+  // СЧИТАЕМ ПО ТОЙ ЖЕ СЕТКЕ, ЧТО И КРАСИМ.
+  // d.alliances приходит из скана и знает только шесть его рядов. Если
+  // полоса показывала бы одно, а карта другое — это хуже, чем не показывать
+  // вовсе. Поэтому при наличии city_tags сводка считается по владельцам
+  // плиток, ровно тем же объектам, что и заливка.
+  const owners = tileOwners(TILE_CELLS());
+  let list;
+  if (owners && owners.size) {
+    const agg = new Map();
+    owners.forEach(o => {
+      let r = agg.get(o.alliance);
+      if (!r) { r = {alliance: o.alliance, tiles: 0, cities: 0}; agg.set(o.alliance, r); }
+      r.tiles += 1;
+      r.cities += (o.cities || 0);
+    });
+    list = [...agg.values()].sort((a, b) => b.tiles - a.tiles);
+  } else {
+    list = d.alliances || [];
+  }
+  if (!list.length) {
+    return '<div class="ally-board empty">Занятой земли в этом скане нет: ' +
+      'городов альянсов на плитках не встретилось.</div>';
+  }
+  const max = Math.max.apply(null, list.map(a => a.tiles)) || 1;
+  const rows = list.map(a => {
+    const col = ALLY_EDGE(a.alliance);
+    const w = Math.max(4, Math.round(100 * a.tiles / max));
+    return '<div class="ally-row" data-ally="' + esc(a.alliance) + '">' +
+      '<span class="ally-tag" style="background:' + col + '">' +
+        esc(a.alliance) + '</span>' +
+      '<span class="ally-bar"><i style="width:' + w + '%;background:' + col +
+        '"></i></span>' +
+      '<span class="ally-n">' + esc(fmtNum(a.tiles)) + ' плит.' +
+        '<span class="ally-sub">' + esc(fmtNum(a.cities)) + ' гор.</span>' +
+      '</span></div>';
+  }).join('');
+  return '<div class="ally-board"><div class="ally-title">Чья земля</div>' +
+    rows + '</div>';
 }
 
 function renderLegend() {
@@ -804,6 +900,8 @@ function renderLegend() {
     rowFor('exc', 'd', 'background:' + KIND.exc.color, 'раскопки') +
     rowFor('furn', 's', 'background:' + KIND.furn.color, 'печи') +
     rowFor('terr', 'ln', '', 'территории') +
+    rowFor('ally', 'sq', 'background:#f6d3ea;border:1px solid #c56aa4',
+           'чья земля') +
     '<div class="note">Строка со значком зачёркнута — слой скрыт. ' +
     'Число в кружке — номер города в списке; нажмите на кружок, ' +
     'чтобы открыть карточку.</div>' +
@@ -1182,6 +1280,170 @@ function tileLayout() {
   };
 }
 
+// ═══════════════════════════════════════════════════════════════════════
+// ЧЬЯ ЗЕМЛЯ НА ПОЛНОЙ СЕТКЕ
+// ═══════════════════════════════════════════════════════════════════════
+// Считается ЗДЕСЬ, а не в скане, и это принципиально.
+//
+// Скан видит ШЕСТЬ средних рядов карты (y 187…887): внешние кольца 37, 112
+// и 962 он не обходит. Полная сетка игры — тринадцать рядов, и она есть
+// только в каталоге плиток, которого у скана нет. Если раскладывать города
+// по клеткам скана, жители внешних колец попадают в «свободно», хотя на
+// кадрах их земля закрашена — и карта врёт именно там, где человек смотрит
+// на свою окраину.
+//
+// Поэтому скан присылает сырьё — city_tags: [[x, y, тег], …] — а раскладку
+// по клеткам делает страница, у которой есть все 169 клеток.
+//
+// ГРАНИЦЫ КЛЕТКИ. Посередине между соседними узлами: шаг на карте неровный
+// (у края 75, в центре 88), поэтому «x + 37» дало бы сдвиг на краях.
+//
+// ПОЧЕМУ НЕ «РАССТОЯНИЕ ДО УЗЛА». Города в игре стоят не в узле, а кучей
+// вокруг него: у ALFA 983 города в клетке (500,587) с разбросом ±20. Это
+// не ошибка данных — так устроена карта. Поэтому берётся попадание в
+// квадрат, а не ближайший узел.
+function buildOwners(cells, tags) {
+  if (!Array.isArray(cells) || !cells.length) return new Map();
+  if (!Array.isArray(tags) || !tags.length) return new Map();
+
+  const xs = [...new Set(cells.map(c => c.x))].sort((a, b) => a - b);
+  const ys = [...new Set(cells.map(c => c.y))].sort((a, b) => a - b);
+  if (xs.length < 2 || ys.length < 2) return new Map();
+
+  // Границы каждой клетки: середина до соседа, у крайних — полшага наружу.
+  const boxes = (arr) => arr.map((v, i) => {
+    const lo = i > 0 ? (arr[i - 1] + v) / 2 : v - (arr[1] - arr[0]) / 2;
+    const hi = i < arr.length - 1 ? (v + arr[i + 1]) / 2 : v + (v - arr[arr.length - 2]) / 2;
+    return [v, lo, hi];
+  });
+  const xb = boxes(xs), yb = boxes(ys);
+
+  const cellOf = (v, bs) => {
+    for (const [node, lo, hi] of bs) if (v >= lo && v < hi) return node;
+    return null;
+  };
+
+  const buckets = new Map();
+  for (const t of tags) {
+    const cx = cellOf(t[0], xb), cy = cellOf(t[1], yb);
+    if (cx == null || cy == null) continue;
+    const key = cx + ',' + cy;
+    let m = buckets.get(key);
+    if (!m) { m = new Map(); buckets.set(key, m); }
+    m.set(t[2], (m.get(t[2]) || 0) + 1);
+  }
+
+  const out = new Map();
+  buckets.forEach((m, key) => {
+    let best = null, bestN = 0, total = 0;
+    m.forEach((n, tag) => {
+      total += n;
+      if (n > bestN) { bestN = n; best = tag; }
+    });
+    // Состав клетки нужен карточке: «17 из 18» честнее молчаливого тега,
+    // когда внутри есть чужие города. Объект, а не флаг — флаг не даёт
+    // показать, сколько именно чужих.
+    const mixed = {};
+    m.forEach((n, tag) => { mixed[tag] = n; });
+    out.set(key, {
+      alliance: best, cities: bestN,
+      share: total ? bestN / total : 1,
+      mixed: m.size > 1 ? mixed : null,
+    });
+  });
+  return out;
+}
+
+// Клетки с владельцем. Порядок источников — от свежего к старому:
+//   1. city_tags из скана → считаем по полной сетке (правильный путь);
+//   2. готовые owners из JSON → старые сканы, где city_tags ещё нет;
+//   3. поле alliance прямо в клетке → файл, собранный новой версией.
+function tileOwners(cells) {
+  if (window.__OWNERS_CACHE) return window.__OWNERS_CACHE;
+  const d = DATA || {};
+  let m;
+  if (Array.isArray(d.city_tags) && d.city_tags.length) {
+    m = buildOwners(cells, d.city_tags);
+  } else if (d.owners && typeof d.owners === 'object') {
+    m = new Map();
+    Object.keys(d.owners).forEach(k => m.set(k, d.owners[k]));
+  } else {
+    m = new Map();
+  }
+  // КЛЕТКА МОГЛА ПОЛУЧИТЬ ВЛАДЕЛЬЦА ЕЩЁ В СКАНЕ — ПОРЯДОК ВАЖЕН (v31.527).
+  //
+  // Раньше здесь стояло `if (!m.has(key) && c.alliance)`, и это было
+  // ошибкой: buildOwners() считает владельца ТОЛЬКО по городам игроков и
+  // при наличии city_tags вызывается ВСЕГДА. Значит для любой клетки,
+  // где есть города, m.has(key) уже истинно — и тег САМОГО объекта не
+  // подставлялся никогда.
+  //
+  // На деревне (412,962) это давало ровно то, что человек увидел на
+  // сайте: «владелец: нет — объект ничей». В игре она подписана
+  // «[ALFA] Деревня», а города вокруг — klon; по городам выходил klon,
+  // тег объекта отбрасывался, и в карточке не оставалось никого.
+  //
+  // Теперь два РАЗНЫХ владельца живут раздельно и оба доезжают:
+  //   alliance      — тег САМОГО объекта (что стоит на плитке в игре);
+  //   land_alliance — чьи города в клетке (цвет заливки).
+  for (const c of cells) {
+    const key = c.x + ',' + c.y;
+    const land = m.get(key) || null;
+    const objTag = c.obj_alliance || c.alliance || null;
+    if (!objTag && !land) continue;
+    const rec = land
+      ? Object.assign({}, land)
+      : {alliance: null, cities: 0, share: null, mixed: null};
+    rec.obj_alliance = objTag;
+    rec.land_alliance = land ? land.alliance : null;
+    rec.obj_under_land = !!(objTag && land && land.alliance &&
+                            land.alliance !== objTag);
+    // Тег объекта сильнее земли — как и в скане (v31.526).
+    if (objTag) rec.alliance = objTag;
+    if (c.until != null) rec.until = c.until;
+    if (c.captured != null) rec.captured = c.captured;
+    if (c.hold_h != null) rec.hold_h = c.hold_h;
+    if (c.owner != null) rec.owner = c.owner;
+    m.set(key, rec);
+  }
+  window.__OWNERS_CACHE = m;
+  return m;
+}
+
+function ownerOf(c) {
+  return tileOwners(TILE_CELLS()).get(c.x + ',' + c.y) || null;
+}
+
+// ВИДЕЛ ЛИ СКАН ЭТУ КЛЕТКУ (v31.527).
+//
+// Без этой проверки карта врёт. Скан снимает карту окнами, и в
+// незавершённом проходе часть клеток просто НЕ СНИМАЛАСЬ. На кадре 22
+// покрыто x 28..812, y 477..998 — правая и верхняя части карты не
+// сканировались вовсе, а страница рисовала всю сетку 13×13: эти клетки
+// выглядели «свободными», хотя про них ничего не известно.
+//
+// Ложное «свободно» хуже пустоты: человек делает вывод «там никого» и
+// строит маршрут. Поэтому у такой клетки особый вид — и в карточке
+// честное «не проверено», а не «ничей».
+//
+// ПОЧЕМУ СПИСОК ПРЯМОУГОЛЬНИКОВ, А НЕ ГРАНИЦЫ (v31.527). Первая версия
+// проверяла четыре числа (x0/x1/y0/y1) — и на кадре 22 они накрыли почти
+// всю сетку: объекты были до x=812, окна до y=998, и ни одна клетка не
+// погасла. Траектория скана ступенчатая, её габарит не равен покрытию.
+// Поэтому охват приходит как rects: [[x0,y0,x1,y1], …] — по объектам
+// каждого кадра или по рамке каждого ответившего окна.
+function covered(x, y) {
+  const cov = DATA && DATA.coverage;
+  if (!cov) return true;   // старые файлы: охвата нет, не наговариваем
+  if (Array.isArray(cov.rects) && cov.rects.length) {
+    for (const r of cov.rects) {
+      if (x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3]) return true;
+    }
+    return false;
+  }
+  return !(x < cov.x0 || x > cov.x1 || y < cov.y0 || y > cov.y1);
+}
+
 // Клетки для плиточного вида. Каталог → готовые клетки; без каталога —
 // то, что успел увидеть скан (с честной пометкой, что рядов меньше).
 function TILE_CELLS() {
@@ -1197,6 +1459,41 @@ function TILE_CELLS() {
       crystal_h: c.crystal_h, coal_h: c.coal_h,
       hp: c.hp, garrison: c.garrison, ring: c.ring,
     }));
+
+    // ВЛАДЕЛЕЦ ИЗ СКАНА ПЕРЕНОСИТСЯ В КЛЕТКИ КАТАЛОГА (v31.527).
+    //
+    // Здесь и терялся владелец объекта. Клетки строятся ИЗ КАТАЛОГА, а в
+    // каталоге владельца нет и быть не может: он снят со скриншотов один
+    // раз и не обновляется. Владелец, срок и бонус захвата живут в СКАНЕ
+    // (cells/cities/excavations из data.json). Раньше эти поля не
+    // переносились, и дальше происходило вот что:
+    //
+    //   tileOwners() видел city_tags и считал владельца ТОЛЬКО по городам
+    //   → для деревни (412,962) получался klon (там 9 городов klon)
+    //   → условие `!m.has(key)` было ложно
+    //   → тег САМОГО объекта (ALFA) не подставлялся никогда.
+    //
+    // В итоге карточка писала «владелец: нет — объект ничей» про деревню,
+    // которая в игре подписана «[ALFA] Деревня». Пользователь показал это
+    // скриншотами 21:58: сличение с игрой разошлось ровно здесь.
+    const scan = new Map();
+    for (const src of [(DATA && DATA.cells), (DATA && DATA.cities),
+                       (DATA && DATA.excavations)]) {
+      if (!Array.isArray(src)) continue;
+      for (const s of src) scan.set(s.x + ',' + s.y, s);
+    }
+    for (const c of out) {
+      const s = scan.get(c.x + ',' + c.y);
+      if (!s) continue;
+      if (s.alliance != null) c.alliance = s.alliance;
+      if (s.obj_alliance != null) c.obj_alliance = s.obj_alliance;
+      if (s.land_alliance !== undefined) c.land_alliance = s.land_alliance;
+      if (s.obj_under_land) c.obj_under_land = s.obj_under_land;
+      if (s.until != null) c.until = s.until;
+      if (s.captured != null) c.captured = s.captured;
+      if (s.hold_h != null) c.hold_h = s.hold_h;
+      if (s.owner != null) c.owner = s.owner;
+    }
     // Штаб в каталоге может отсутствовать (его карточку не снимали),
     // но без него карта теряет главный ориентир — добавляем.
     //
@@ -1496,7 +1793,7 @@ function drawTiles(g, W, H) {
   // только номер уровня, а название человек читает в карточке.
   const showName = s >= 56;
   const showBadge = s >= 22;
-  const showAlly = s >= 84;
+  const showAlly = s >= 40;
   const fsName = Math.max(8, Math.round(s * 0.085));
   const fsBadge = Math.max(8, Math.round(s * 0.105));
 
@@ -1533,14 +1830,49 @@ function drawTiles(g, W, H) {
     const isExc = c.kind === 'excavation';
     const sel = SEL && SEL.x === c.x && SEL.y === c.y;
 
-    // заливка по уровню — как кольца в игре
+    // ── заливка ──
+    // ДВА СЛОЯ, и порядок важен. Сначала цвет уровня — кольца в игре
+    // отличаются оттенком. Поверх него цвет альянса, если земля занята.
+    // Наоборот нельзя: цвет уровня закрасил бы захват, и карта снова
+    // стала бы «просто списком городов».
     g.fillStyle = isHub ? TILE_BG_HUB
       : isExc ? '#eef0f7'
       : (LEVEL_BG[c.level] || TILE_BG);
     g.fillRect(tx + 1, ty + 1, s - 2, s - 2);
 
-    g.strokeStyle = '#cbd4e1';
-    g.lineWidth = 1;
+    // ВЛАДЕЛЕЦ ПЛИТКИ (v31.525). alliance приходит из скана: он посчитан
+    // по городам игроков внутри этой клетки. Раскопка и бонусный город
+    // получают его от земли, потому что своего владельца в пакете у них
+    // нет — это проверено на всех 38 раскопках дампа.
+    //
+    // Слой можно выключить в легенде («Чья земля»): иногда нужно увидеть
+    // кольца уровней, а не границы захвата.
+    //
+    // НЕИССЛЕДОВАННАЯ КЛЕТКА — НЕ «СВОБОДНАЯ» (v31.527).
+    // Скан снимает карту окнами, и в незавершённом проходе часть клеток
+    // не снималась вовсе. Раньше они рисовались как обычные свободные —
+    // серым, без владельца — и человек читал это как «там никого». На
+    // кадре 22 не сканировались верх и правый край, то есть треть карты
+    // выдавалась за проверенную. Теперь такая клетка гасится и с неё
+    // снимается весь цвет уровня: она видна как непроверенная.
+    const ok = covered(c.x, c.y);
+    const own = (LAYERS.ally && ok) ? ownerOf(c) : null;
+    if (own) {
+      g.fillStyle = ALLY_COLOR(own.alliance);
+      g.fillRect(tx + 1, ty + 1, s - 2, s - 2);
+    }
+    // ПЕЛЕНА РИСУЕТСЯ В КОНЦЕ ПЛИТКИ, А НЕ ЗДЕСЬ.
+    //
+    // Первая версия заливала клетку сразу после цвета уровня — и её
+    // полностью закрывали здание, бейдж уровня и плашка названия, которые
+    // рисуются ПОСЛЕ. На скриншоте «неисследованные» плитки выглядели
+    // ровно как обычные, и проверить гашение было нечем. Теперь пелена
+    // идёт последней: под ней остаётся едва различимый силуэт, но ни
+    // цвета уровня, ни владельца не видно — про эту клетку мы не знаем
+    // ничего.
+    g.strokeStyle = !ok ? '#e2e6ee'
+      : own ? ALLY_EDGE(own.alliance) : '#cbd4e1';
+    g.lineWidth = own ? Math.max(1.5, s * 0.012) : 1;
     g.strokeRect(tx + 0.5, ty + 0.5, s - 1, s - 1);
 
     if (sel) {
@@ -1608,25 +1940,69 @@ function drawTiles(g, W, H) {
       g.textAlign = 'start'; g.textBaseline = 'alphabetic';
     }
 
-    // ── тег альянса ──
-    if (showAlly && c.alliance_tag) {
-      const t = c.alliance_tag;
-      g.font = '700 ' + Math.max(8, Math.round(s * 0.085)) +
-        'px -apple-system,Segoe UI,sans-serif';
-      const aw = g.measureText(t).width;
-      const ay = ty + Math.max(8, s * 0.07);
-      g.fillStyle = 'rgba(40,44,52,0.8)';
-      g.fillRect(tx + s / 2 - aw / 2 - 3, ay - 6, aw + 6, 13);
+    // ── неисследованная клетка: пелена поверх всего (v31.527) ──
+    if (!ok) {
+      g.fillStyle = 'rgba(246,248,251,0.80)';
+      g.fillRect(tx + 1, ty + 1, s - 2, s - 2);
+      if (s >= 40) {
+        g.fillStyle = '#aab3c2';
+        g.font = '600 ' + Math.max(9, Math.round(s * 0.2)) +
+          'px -apple-system,Segoe UI,sans-serif';
+        g.textAlign = 'center'; g.textBaseline = 'middle';
+        g.fillText('?', tx + s / 2, ty + s / 2);
+        g.textAlign = 'start'; g.textBaseline = 'alphabetic';
+      }
+    }
+
+    // ── тег альянса на плитке ──
+    // НА КАДРАХ ИГРЫ СТОИТ [ALFA] ЦВЕТНОЙ ПЛАШКОЙ в правом верхнем углу
+    // клетки — и это главный признак «чей город», потому что цвет
+    // запоминается хуже букв.
+    //
+    // БЫЛО: c.alliance_tag — поля с таким именем в данных не существует
+    // ни в скане, ни в каталоге. Условие не выполнялось НИКОГДА, и тег не
+    // рисовался ни на одной карте, даже когда всё остальное работало.
+    // Теперь берётся c.alliance — его ставит v31.525 по городам клетки.
+    //
+    // Порог 84 px был выставлен так, что на телефоне (плитка ~26 px) и на
+    // ноутбуке «вся карта» (~63 px) тега не было вообще. Тег короткий,
+    // читается с 40 px — с этого размера и показываем.
+    if (showAlly && own) {
+      const t = own.alliance;
+      const fsA = Math.max(7, Math.round(s * 0.095));
+      g.font = '700 ' + fsA + 'px -apple-system,Segoe UI,sans-serif';
+      const aw = Math.min(s * 0.62, g.measureText(t).width + 8);
+      const ah = Math.max(11, Math.round(s * 0.135));
+      const ax = tx + s - aw - Math.max(1.5, s * 0.02);
+      const ay = ty + Math.max(1.5, s * 0.02);
+      // Плашка цвета альянса с тёмной кромкой — как в игре.
+      g.fillStyle = ALLY_EDGE(t);
+      g.fillRect(ax, ay, aw, ah);
       g.fillStyle = '#fff';
       g.textAlign = 'center'; g.textBaseline = 'middle';
-      g.fillText(t, tx + s / 2, ay + 0.5);
+      g.font = '700 ' + fsA + 'px -apple-system,Segoe UI,sans-serif';
+      let tt = t;
+      while (tt.length > 2 && g.measureText(tt).width > aw - 5) {
+        tt = tt.slice(0, -1);
+      }
+      g.fillText(tt, ax + aw / 2, ay + ah / 2 + 0.5);
       g.textAlign = 'start'; g.textBaseline = 'alphabetic';
     }
 
     // Вся плитка — одна кнопка: пальцем попасть в квадрат легко.
+    // Владелец кладётся в ref: карточка показывает «чья земля», а не
+    // только название объекта. Без этого пришлось бы искать его вторично.
+    const ref = own
+      ? Object.assign({}, c, {
+          alliance: own.alliance,
+          alliance_cities: own.cities,
+          alliance_share: own.share,
+          alliance_mixed: own.mixed,
+        })
+      : c;
     MARS.push({kind: isHub ? 'hub' : (isExc ? 'exc' : 'city'),
                no: null, x: tx + s / 2, y: ty + s / 2,
-               r: s / 2 * 0.9, ref: c, tile: true,
+               r: s / 2 * 0.9, ref: ref, tile: true,
                box: [tx, ty, s, s]});
   }
 
@@ -1636,7 +2012,18 @@ function drawTiles(g, W, H) {
   // аккуратный прямоугольник. Рисуем их отдельными цветными фишками
   // поверх, у каждого альянса свой цвет: по цвету сразу видно, где чьи
   // владения, и не нужно наводить курсор на каждую.
-  const furns = (CAT && CAT.furnaces) || (DATA && DATA.furnaces) || [];
+  //
+  // ДАННЫЕ СКАНА ПРИОРИТЕТНЕЕ КАТАЛОГА (v31.527). Раньше здесь стояло
+  // `(CAT && CAT.furnaces) || (DATA && DATA.furnaces)`: каталог побеждал
+  // ВСЕГДА, а в каталоге снимок на момент скриншота. Именно из-за этого
+  // повреждённая печь (978,899) показывала «200000», хотя в игре у неё
+  // «24627/200000»: в каталоге лежат оба числа, но в объект попадал
+  // только hp_cur, а hp_max не было вовсе. Теперь берётся список,
+  // прошедший слияние в mergeCatalog(): прочность из скана, максимум,
+  // уровень, войска и состояние — из каталога.
+  const furns = (DATA && DATA.furnaces && DATA.furnaces.length)
+    ? DATA.furnaces
+    : ((CAT && CAT.furnaces) || []);
   if (furns.length) {
     const kx = (L.maxX - L.minX) / Math.max(1, L.cols - 1);
     const ky = (L.maxY - L.minY) / Math.max(1, L.rows - 1);
@@ -1726,6 +2113,40 @@ const LEVEL_BG = {
 // поэтому на карте видно «чья зона», не читая подписей.
 const FURN_PALETTE = ['#0f766e', '#b45309', '#7c3aed', '#be123c', '#0369a1',
                       '#4d7c0f', '#a21caf', '#c2410c', '#0e7490', '#7e22ce'];
+
+// ── ЧЬЯ ЗЕМЛЯ ──────────────────────────────────────────────────────────
+// На кадрах игры плитка залита цветом альянса: розовый у [ALFA], бирюзовый
+// у [DEM], жёлтый у [FSB]. Заливка — не украшение, а сам факт захвата:
+// по ней видно границу территории, не читая подписей.
+//
+// ЦВЕТ УСТОЙЧИВ: один тег — всегда один и тот же цвет, как у печей. Иначе
+// при каждом скане ALFA была бы то розовой, то зелёной, и «запомнить, где
+// чья земля» стало бы невозможно.
+//
+// Почему отдельная палитра, а не FURN_PALETTE: заливка должна быть
+// СВЕТЛОЙ. Те же цвета, что у фишек печей, накрыли бы плитку целиком и
+// убили и название, и бейдж уровня, и постройку. Здесь берутся светлые
+// тона той же гаммы — они читаются как подсветка, а не как заливка краской.
+const ALLY_TILE = ['#f6d3ea', '#d0f0ec', '#fbe8b8', '#d6e4fb', '#e6dbf7',
+                   '#fbd9d2', '#d9efcf', '#cfeef7', '#f7dcf0', '#e4e6c8',
+                   '#f0d7c6', '#d8d9f2'];
+const ALLY_TILE_EDGE = ['#c56aa4', '#3f9d92', '#b8912c', '#5b7fbe',
+                        '#8f79c4', '#c16a55', '#6d9c4c', '#3f92a8',
+                        '#b2649b', '#8a8f3f', '#b07b57', '#6b6dae'];
+
+function ALLY_COLOR(tag) {
+  // Устойчивый цвет по тегу: тот же hash, что у печей, но своя палитра.
+  if (!tag) return null;
+  let h = 0;
+  for (let i = 0; i < tag.length; i++) h = (h * 31 + tag.charCodeAt(i)) >>> 0;
+  return ALLY_TILE[h % ALLY_TILE.length];
+}
+function ALLY_EDGE(tag) {
+  if (!tag) return null;
+  let h = 0;
+  for (let i = 0; i < tag.length; i++) h = (h * 31 + tag.charCodeAt(i)) >>> 0;
+  return ALLY_TILE_EDGE[h % ALLY_TILE_EDGE.length];
+}
 function FURN_COLOR(tag) {
   if (!tag) return FURN_PALETTE[0];
   let h = 0;
@@ -2064,13 +2485,28 @@ function objectCardHTML(o, kind, compact) {
   if (kind === 'furn' || o.type === 'furnace' || o.kind === 'furnace') {
     const tag = o.tag || o.alliance || '';
     const nm = o.name || o.owner || '';
-    L.push('<div class="oc-name">Печь альянса' +
+    // УРОВЕНЬ В ШАПКЕ (v31.527). В игре окно печи начинается с «Lv.1»,
+    // а на сайте уровень был только в списке справа — в самой карточке
+    // его не было вовсе.
+    const flvl = (o.level != null) ? 'Lv.' + esc(o.level) : '';
+    L.push('<div class="oc-name">' + (flvl ? flvl + ' ' : '') + 'Печь альянса' +
       (tag ? ' <span class="oc-tag" style="background:' + FURN_COLOR(tag) + '">' +
         esc(tag) + '</span>' : '') + '</div>');
     if (nm) L.push('<div class="oc-sub">' + esc(nm) + '</div>');
-    if (o.hp || o.hp_cur) {
+    // ПРОЧНОСТЬ — ДРОБЬ, КАК В ИГРЕ (v31.527).
+    // В игре «24627/200000» у повреждённой и «200000/200000» у целой.
+    // На сайте было одно число, и по нему нельзя было понять, цела ли
+    // печь. Максимум берётся из каталога (hp_max), текущая — из hp.
+    const hpCur = (o.hp != null) ? o.hp : o.hp_cur;
+    if (hpCur != null) {
+      const hpMax = (o.hp_max != null) ? o.hp_max
+        : (o.hp && o.hp_cur ? o.hp_cur : null);
+      const hpTxt = (hpMax != null && Number(hpMax) !== Number(hpCur))
+        ? fmtNum(hpCur) + ' / ' + fmtNum(hpMax)
+        : (hpMax != null ? fmtNum(hpCur) + ' / ' + fmtNum(hpMax)
+                         : fmtNum(hpCur));
       L.push('<div class="oc-kv"><span>прочность</span><b>' +
-        esc(o.hp || (fmtNum(o.hp_cur) + ' / 200 000')) + '</b></div>');
+        esc(hpTxt) + '</b></div>');
     }
     if (o.troops != null) {
       L.push('<div class="oc-kv"><span>войск</span><b>' + esc(o.troops) + '</b></div>');
@@ -2106,6 +2542,123 @@ function objectCardHTML(o, kind, compact) {
   const sub = [lvl, tierTxt].filter(Boolean).join(' · ');
   if (sub) L.push('<div class="oc-sub">' + sub + '</div>');
 
+  // ВЛАДЕЛЕЦ ОБЪЕКТА И ЗЕМЛЯ ПОД НИМ — ДВА РАЗНЫХ ОТВЕТА (v31.526).
+  //
+  // На кадрах игры тег стоит на САМОМ объекте: «[ALFA] Деревня». А вокруг
+  // этой деревни могут стоять города игроков другого альянса: у ALFA-
+  // деревни на (412,962) девять городов [klon], у DEM-деревни на (962,112)
+  // — города [xqx]. Пользователь подтвердил это скриншотами 02.12 21:07
+  // и 21:09: «это игроки».
+  //
+  // Раньше карточка знала только города и потому называла владельцем
+  // объекта владельца земли — то есть отвечала не на тот вопрос.
+  //
+  // ВТОРОЙ ИСТОЧНИК (v31.527): тех же полей у самого объекта может не
+  // быть — клетки плиточного вида строятся ИЗ КАТАЛОГА, а в каталоге
+  // владельца нет. Поэтому, если тег не найден в объекте, спрашиваем
+  // расчёт владельцев по координатам. Без этого карточка честно показывала
+  // «владелец: нет» на деревне, которая в игре подписана «[ALFA]».
+  let own0 = null;
+  try {
+    if (o.x != null && o.y != null && typeof tileOwners === 'function') {
+      own0 = tileOwners(TILE_CELLS()).get(o.x + ',' + o.y) || null;
+    }
+  } catch (e) { own0 = null; }
+
+  const objTag = o.obj_alliance || (own0 && own0.obj_alliance)
+    || o.alliance || null;
+  const landSrc = (o.land_alliance !== undefined)
+    ? o.land_alliance
+    : (own0 && own0.land_alliance !== undefined
+        ? own0.land_alliance
+        : (o.alliance_cities ? o.alliance : null));
+  const landTag = landSrc;
+  if (o.until == null && own0 && own0.until != null) o.until = own0.until;
+  if (o.captured == null && own0 && own0.captured != null) {
+    o.captured = own0.captured;
+  }
+  if (o.owner == null && own0 && own0.owner != null) o.owner = own0.owner;
+
+  if (objTag) {
+    const edge = ALLY_EDGE(objTag);
+    let own = '<span class="oc-tag" style="background:' + edge + '">' +
+      esc(objTag) + '</span>';
+    if (o.owner && o.owner !== objTag) {
+      own += ' <span class="oc-kv" style="display:inline-flex">' +
+        esc(o.owner) + '</span>';
+    }
+    L.push('<div class="oc-kv"><span>владелец</span><b>' + own + '</b></div>');
+    // Срок владения: у раскопки 36 ч, у бонусного города 144 ч.
+    // Показываем ОБЕ даты — когда захватили и когда спадёт: именно по ним
+    // видно, что чужой захват скоро закончится.
+    if (o.captured) {
+      const cap = new Date(Number(o.captured))
+        .toLocaleString('ru-RU', {day: '2-digit', month: '2-digit',
+                                 hour: '2-digit', minute: '2-digit'});
+      L.push('<div class="oc-kv"><span>захвачено</span><b>' + esc(cap) +
+        '</b></div>');
+    }
+    if (o.until) {
+      const left = Number(o.until) - Date.now();
+      const hh = Math.max(0, Math.floor(left / 3600000));
+      const dd = Math.floor(hh / 24);
+      const rest = dd > 0 ? (dd + ' д ' + (hh % 24) + ' ч')
+                          : (hh + ' ч');
+      const when = new Date(Number(o.until))
+        .toLocaleString('ru-RU', {day: '2-digit', month: '2-digit',
+                                 hour: '2-digit', minute: '2-digit'});
+      L.push('<div class="oc-kv"><span>держится до</span><b>' + esc(when) +
+        ' <span class="oc-muted" style="display:inline">(' + esc(rest) +
+        ')</span></b></div>');
+    }
+  } else {
+    // НЕ ПУТАТЬ «НИЧЕЙ» И «НЕ ПРОВЕРЕНО» (v31.527).
+    //
+    // Если клетку скан не видел, про владельца не известно НИЧЕГО.
+    // Писать в этом случае «объект ничей» — утверждение, которого у нас
+    // нет: человек прочитает его как факт и построит маршрут через
+    // чужую территорию. На кадре 22 не сканировались верх и правый
+    // край карты.
+    if (!covered(o.x, o.y)) {
+      const cv = (DATA && DATA.coverage) || {};
+      L.push('<div class="oc-muted">владелец: не проверено — эта клетка ' +
+        'вне охвата скана' + (cv.windows_ok
+          ? ' (' + esc(cv.windows_ok) + ' окон из ' +
+            esc(cv.windows_total || '?') + ')'
+          : '') + '</div>');
+    } else {
+      L.push('<div class="oc-muted">владелец: нет — объект ничей</div>');
+    }
+  }
+
+  // ЗЕМЛЯ ПОД ОБЪЕКТОМ — отдельной строкой, чтобы не путать с владельцем.
+  if (landTag) {
+    let land = '<span class="oc-tag" style="background:' + ALLY_EDGE(landTag) +
+      '">' + esc(landTag) + '</span>';
+    if (o.alliance_cities != null) {
+      land += ' <span class="oc-kv" style="display:inline-flex">город' +
+        (o.alliance_cities === 1 ? '' : 'ов') + ' в клетке: <b>' +
+        esc(o.alliance_cities) + '</b></span>';
+      const mixed = o.alliance_mixed && Object.keys(o.alliance_mixed).length > 1;
+      if (mixed) {
+        const others = Object.keys(o.alliance_mixed)
+          .filter(t => t !== landTag)
+          .map(t => esc(t) + ' (' + o.alliance_mixed[t] + ')')
+          .join(', ');
+        land += ' <span class="oc-muted" style="display:inline">ещё: ' +
+          others + '</span>';
+      }
+    }
+    L.push('<div class="oc-kv"><span>земля</span><b>' + land + '</b></div>');
+    // Чужая земля под объектом — не ошибка данных, а обычное состояние
+    // карты. Пишем это словами, чтобы не читалось как сбой.
+    if (o.obj_under_land || (objTag && landTag && objTag !== landTag)) {
+      L.push('<div class="oc-muted">стоит на земле чужого альянса — ' +
+        'это норма: объект захвачен одним, города вокруг другого</div>');
+    }
+  } else {
+    L.push('<div class="oc-muted">земля: свободна — городов альянсов в клетке нет</div>');
+  }
   // БОНУС ЗАХВАТА — главное, зачем вообще смотреть город.
   if (o.bonus) {
     L.push('<div class="oc-bonus">' + esc(o.bonus) + '</div>');
@@ -2491,7 +3044,9 @@ window.__pickAt = function (x, y) {
     // Печи стоят ВНЕ сетки городов, у них свои координаты. Для ссылки
     // ?pick=100,45 нужен отдельный путь, иначе печь «не находится».
     const L = tileLayout();
-    const furns = (CAT && CAT.furnaces) || (DATA && DATA.furnaces) || [];
+    const furns = (DATA && DATA.furnaces && DATA.furnaces.length)
+      ? DATA.furnaces
+      : ((CAT && CAT.furnaces) || []);
     const f = furns.find(z => z.x === x && z.y === y);
     if (f && L) {
       const kx = (L.maxX - L.minX) / Math.max(1, L.cols - 1);
