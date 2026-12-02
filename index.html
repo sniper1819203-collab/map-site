@@ -268,16 +268,29 @@ aside{
   .legend b{font-size:12px}
   .legend .note{display:none}
   .legend .row{gap:5px}
-  /* Кнопки зума на телефоне — крупнее: палец, а не курсор. */
-  .zoom{right:8px;bottom:8px;top:auto;flex-direction:column;gap:8px}
-  .zoom button{width:44px;height:44px;font-size:20px}
-  /* Карточка нажатия на телефоне — во всю ширину снизу, поверх карты.
-     В углу 200 px она обрезала половину названия. */
+  /* v31.521: «+ − на весь экран закрывают город и информацию кто
+     владелец печи». Карточка открывалась ВНИЗУ ЭКРАНА, а кнопки зума
+     стоят там же — в правом нижнем углу карты. На телефоне карточка
+     занимает всю ширину, и её правый край уходил под кнопки всегда.
+
+     Два встречных движения: карточку поднимаем выше столбца кнопок,
+     кнопки делаем компактнее. 78px = 3 кнопки по 42px + 2 зазора 6px
+     + краевой отступ 8px. */
   #pick{
-    left:6px;right:6px;bottom:6px;max-width:none;min-width:0;
+    left:6px;right:6px;bottom:78px;max-width:none;min-width:0;
     padding:12px 14px;font-size:14px;border-radius:14px;
-    max-height:46vh;overflow:auto;
+    max-height:44vh;overflow:auto;
   }
+  /* v31.521: «+ − на весь экран закрывают город». На телефоне кнопки
+     идут ГОРИЗОНТАЛЬНЫМ РЯДОМ по центру внизу, а не столбцом справа.
+     Сетка тогда использует всю ширину экрана, а под кнопки резервируется
+     только полоса внизу — это дешевле, чем отбирать 58px у каждого
+     столбца (13 колонок × 58px = сетка мельчала на треть). */
+  .zoom{
+    right:auto;left:50%;transform:translateX(-50%);
+    bottom:8px;top:auto;flex-direction:row;gap:8px;
+  }
+  .zoom button{width:44px;height:44px;font-size:20px}
   #pick .oc-name{font-size:16px}
   #pick .oc-kv{font-size:14px}
   #tooltip{display:none !important}
@@ -337,10 +350,9 @@ aside{
       <button data-tab="cities" class="on">Города</button>
       <button data-tab="exc">Раскопки</button>
       <button data-tab="furn">Печи</button>
-      <button data-tab="info">Что здесь что</button>
     </div>
     <div class="filters" id="filters" hidden>
-      <input id="q" placeholder="Поиск: название, бонус, id…" autocomplete="off">
+      <input id="q" placeholder="Поиск: название, бонус" autocomplete="off">
       <select id="sort">
         <option value="tier">по тиру</option>
         <option value="bonus">сначала с бонусом</option>
@@ -351,7 +363,6 @@ aside{
     <div class="pane" id="pCity"></div>
     <div class="pane" id="pExc" hidden></div>
     <div class="pane" id="pFurn" hidden></div>
-    <div class="pane" id="pInfo" hidden></div>
   </aside>
 </main>
 
@@ -496,7 +507,7 @@ function showNoData() {
   document.querySelectorAll('.zoom').forEach(z => { z.style.display = 'none'; });
   const msg = '<div class="empty">Данных нет: файл не загружен.<br>' +
     'Причина и что делать — в подсказке сверху.</div>';
-  ['pCity', 'pExc', 'pFurn', 'pInfo'].forEach(id => { $(id).innerHTML = msg; });
+  ['pCity', 'pExc', 'pFurn'].forEach(id => { $(id).innerHTML = msg; });
   $('cards').innerHTML = '';
 }
 
@@ -756,9 +767,13 @@ function renderHeader() {
 function renderCards() {
   const d = DATA;
   const cities = d.cities || [];
-  const total = (d.counts && d.counts.city) || cities.length;
   const items = [
-    {n: cities.length, t: 'городов с бонусом<br>из ' + esc(fmtNum(total)) + ' на карте'},
+    // v31.521 (просьба 02.12): «надпись из 1 213 на карте надо убрать,
+    // чтобы только писалось городов с бонусом».
+    // Цифра 1 213 — это ВСЕ города скана, включая города игроков без бонуса.
+    // На телефоне она занимала половину плитки и читалась как часть
+    // заголовка. В счётчике теперь только то, что в списке.
+    {n: cities.length, t: 'городов с бонусом'},
     {n: (d.excavations || []).length, t: 'раскопок'},
     {n: (d.furnaces || []).length, t: 'печей альянсов'},
   ];
@@ -873,13 +888,14 @@ function renderCities() {
   const hiddenTiers = Object.keys(LAYERS.tiers)
     .filter(t => LAYERS.tiers[t] === false).map(t => 'тир ' + t);
   const withBonus = list.filter(c => c.bonus).length;
-  const total = (DATA.counts && DATA.counts.city) || all.length;
+  // v31.521: «надпись из 1 213 на карте надо убрать». Убрана не только из
+  // плитки-счётчика, но и отсюда: одно и то же число в двух местах экрана
+  // на телефоне превращалось в шум. Человеку нужно «сколько с бонусом», а
+  // не «сколько всего городов на карте».
   const head =
-    '<div class="listhead">На карте <b>' + esc(fmtNum(total)) + '</b> городов. ' +
-    'В списке <b>' + esc(list.length) + '</b> — те, что дают бонус: у ' +
-    '<b>' + esc(withBonus) + '</b> бонус подтверждён, у остальных известны ' +
-    'только возможные варианты. Остальные города принадлежат игрокам и в ' +
-    'отчёт не входят.' +
+    '<div class="listhead">Городов с бонусом: <b>' + esc(list.length) + '</b>. ' +
+    'У <b>' + esc(withBonus) + '</b> бонус подтверждён, у остальных известны ' +
+    'только возможные варианты.' +
     (hiddenTiers.length
       ? '<br>Скрыто слоями: <b>' + esc(hiddenTiers.join(', ')) + '</b>.'
       : '') + '</div>';
@@ -946,64 +962,6 @@ function renderFurn() {
   bindItems($('pFurn'));
 }
 
-function renderInfo() {
-  const d = DATA;
-  const cnt = d.counts || {};
-  const cov = d.coverage || {};
-  const rows = [
-    ['Городов просканировано', fmtNum(cnt.city)],
-    ['Из них с бонусом в списке', fmtNum((d.cities || []).length)],
-    ['Раскопок', fmtNum(cnt.excavation)],
-    ['Печей альянсов', fmtNum(cnt.furnace)],
-    ['Частей печей', fmtNum(cnt.furnace_part)],
-    ['Территорий', fmtNum((d.hulls || []).length)],
-  ].filter(r => r[1] != null);
-
-  $('pInfo').innerHTML = '<div class="doc">' +
-    '<dl>' +
-      '<dt>Тир</dt><dd>Уровень города на сервере. Чем выше тир, тем сильнее ' +
-      'защита и больше награда за взятие.</dd>' +
-      '<dt>Бонус</dt><dd>Что получает альянс, взявший город: например ' +
-      '«Ускорение сбора +5%». Это главное, ради чего карта и нужна.</dd>' +
-      '<dt>Прочность (HP)</dt><dd>Сколько урона город держит. По ней видно, ' +
-      'идти на него в одиночку или собирать ралли.</dd>' +
-      '<dt>Кристаллы</dt><dd>Награда за взятие города.</dd>' +
-      '<dt>✓ подтверждён</dt><dd>Бонус сверен скриншотом именно этого города — ' +
-      'ему можно верить.</dd>' +
-      '<dt>Возможные варианты</dt><dd>Бонусы, которые бывают у этого тира. ' +
-      'Какой именно у конкретного города, сервер в пакете карты не сообщает, ' +
-      'поэтому варианты перечислены честно, а не выбран один наугад.</dd>' +
-      '<dt>Граница территории</dt><dd>Пунктиром обведена зона альянса. Это не ' +
-      'официальная граница из игры, а контур по найденным объектам.</dd>' +
-    '</dl>' +
-    '<div class="callout"><b>Почему городов в списке меньше, чем на карте?</b><br>' +
-    'Скан нашёл ' + esc(fmtNum(cnt.city) || '?') + ' городов, но бонус дают ' +
-    'только ' + esc((d.cities || []).length) + '. Остальные — города игроков: ' +
-    'на карте они видны плотной застройкой, но брать их бессмысленно, поэтому ' +
-    'в отчёт не попадают.</div>' +
-    '<h3>Откуда эти числа</h3>' +
-    '<p>Данные собраны ботом напрямую из ответов сервера игры при обходе ' +
-    'карты окнами. Если сервер поле не прислал, здесь стоит прочерк, а не ' +
-    'догадка.</p>' +
-    '<p>Скан: <b>' + esc(fmtTime(d.scan_at) || '—') + '</b>' +
-    (d.srv ? ', сервер <b>' + esc(d.srv) + '</b>' : '') + '. Покрытие: <b>' +
-    esc((cov.windows_ok || 0) + ' из ' + (cov.windows_total || 0)) + '</b> окон' +
-    (cov.full === true ? ' — пройдена вся карта.' :
-      ' — часть карты не попала в обход.') + '</p>' +
-    '<h3>Что найдено</h3>' +
-    '<table>' + rows.map(r =>
-      '<tr><td>' + esc(r[0]) + '</td><td>' + esc(r[1]) + '</td></tr>').join('') +
-    '</table>' +
-    '<h3>Как обновить</h3>' +
-    '<p>Данные обновляются, когда бот делает новый скан и публикацию. Кнопка ' +
-    '«Обновить» вверху перечитывает файл, не перезагружая страницу. ' +
-    'Открытую вчера вкладку тоже нужно обновить.</p>' +
-    '<p style="color:#8a94a1;font-size:13px">Файл: ' + esc(d._src || '—') +
-    ' · прочитан ' + esc(new Date(d._loaded || Date.now()).toLocaleTimeString('ru-RU')) +
-    '</p>' +
-    '</div>';
-}
-
 function renderAll() {
   renderHeader();
   renderCards();
@@ -1011,7 +969,9 @@ function renderAll() {
   renderCities();
   renderExc();
   renderFurn();
-  renderInfo();
+  // v31.521: вкладка «Что здесь что» убрана по просьбе пользователя
+  // («описание не нужно вообще»). Вместе с ней удалён и отчёт: он жил
+  // только на этой вкладке, и оставленный код был бы недостижим.
   $('filters').hidden = !(TAB === 'cities' || TAB === 'exc' || TAB === 'furn');
   draw();
 }
@@ -1021,9 +981,9 @@ function setTab(name) {
   document.querySelectorAll('#tabs button').forEach(b => {
     b.classList.toggle('on', b.dataset.tab === name);
   });
-  const map = {cities: 'pCity', exc: 'pExc', furn: 'pFurn', info: 'pInfo'};
+  const map = {cities: 'pCity', exc: 'pExc', furn: 'pFurn'};
   Object.keys(map).forEach(k => { $(map[k]).hidden = (k !== name); });
-  $('filters').hidden = (name === 'info');
+  $('filters').hidden = (name !== 'cities' && name !== 'exc' && name !== 'furn');
   draw();
 }
 
@@ -1157,15 +1117,27 @@ function tileFitSize(L, W, H) {
   // запаса, и фишки прижимались к самому краю, наезжая на крайние
   // плитки — на карте это читалось как «кружки поверх городов».
   //
-  // Запас — одна плитка с каждой стороны, но не больше 12% меньшей
-  // стороны окна: на телефоне одна плитка съела бы пол-экрана.
+  // v31.521: ПОЧЕМУ БЫЛО НЕ ТАК НА ТЕЛЕФОНЕ.
+  //
+  // Столбец кнопок зума живёт ВНУТРИ поля карты, в правом нижнем углу.
+  // Сетка вписывалась во всю ширину окна, и правый столбец плиток
+  // оказывался ПОД этими кнопками — на снимке 390 px это ровно то, что
+  // видит человек: «+ − на весь экран закрывают город».
+  //
+  // Теперь на телефоне кнопки стоят ГОРИЗОНТАЛЬНЫМ РЯДОМ внизу (см. CSS
+  // .zoom), и под них вычитается только нижняя полоса. Это дешевле, чем
+  // отбирать ширину у каждого столбца: 13 колонок × 58 px мельчали сетку
+  // на треть.
   const pad = 8;
+  // Полоса под ряд кнопок: 44 (кнопка) + 8 (отступ) + 10 (зазор).
+  const gutterB = W < 600 ? 62 : 0;
   const fitW = (W - pad * 2) / Math.max(1, L.cols);
-  const fitH = (H - pad * 2) / Math.max(1, L.rows);
+  const fitH = (H - pad * 2 - gutterB) / Math.max(1, L.rows);
   const base = Math.min(fitW, fitH);
   const reserve = Math.min(base, Math.min(W, H) * 0.12);
-  return Math.max(8, Math.min((W - pad * 2 - reserve * 2) / Math.max(1, L.cols),
-                              (H - pad * 2 - reserve * 2) / Math.max(1, L.rows)));
+  return Math.max(8, Math.min(
+    (W - pad * 2 - reserve * 2) / Math.max(1, L.cols),
+    (H - pad * 2 - reserve * 2 - gutterB) / Math.max(1, L.rows)));
 }
 
 function tileLayout() {
@@ -1284,10 +1256,23 @@ function clampTilePan() {
   if (!L || !cv) return;
   const W = cv.clientWidth, H = cv.clientHeight;
   const gw = TILE.s * L.cols, gh = TILE.s * L.rows;
+  // v31.521: «НА ТЕЛЕФОНЕ УПИРАЕТСЯ В СТЕНКУ ГОРОДА».
+  //
+  // Здесь было TILE.px = min(0, max(W-gw, ...)) — то есть край сетки
+  // разрешалось довести ровно до края ОКНА. На телефоне последний ряд
+  // получался прижат к рамке экрана, а кнопки зума в правом нижнем углу
+  // сидят ПОВЕРХ карты (их зона ≈106 px по высоте) и закрывали последний
+  // ряд целиком: название, тир, тег и сама иконка оказывались под
+  // «+ − ⤢». Карточка при этом открывалась — но прочитать её было нельзя.
+  //
+  // Возвращаем запас по краям: полплощади наименьшей стороны окна,
+  // но не меньше 56 px — столько занимает столбец кнопок зума.
+  // Запас позволяет провести последний ряд ВЫШЕ кнопок, а не под ними.
+  const pad = Math.max(56, Math.min(W, H) * 0.22);
   if (gw <= W) TILE.px = (W - gw) / 2;
-  else TILE.px = Math.min(0, Math.max(W - gw, TILE.px));
+  else TILE.px = Math.min(pad, Math.max(W - gw - pad, TILE.px));
   if (gh <= H) TILE.py = (H - gh) / 2;
-  else TILE.py = Math.min(0, Math.max(H - gh, TILE.py));
+  else TILE.py = Math.min(pad, Math.max(H - gh - pad, TILE.py));
 }
 
 function tileFit(opts) {
@@ -1914,7 +1899,25 @@ function hitTest(px, py) {
   // Плиточный режим: попадание по КВАДРАТУ, а не по кружку. Плитка —
   // это и есть кнопка, и палец на телефоне попадает в неё целиком.
   if (TILE.on) {
+    // v31.521: «ПЕЧЬ НЕ ОТКРЫВАЕТСЯ, ТОЛЬКО ГОРОД».
+    //
+    // Фишки печей рисуются ПОВЕРХ плиток, но добавляются в MARS ПОЗЖЕ, а
+    // этот цикл возвращал ПЕРВОЕ совпадение. Плитка — квадрат во весь шаг
+    // сетки, и фишка печи с координатами внутри сетки всегда попадала
+    // ВНУТРЬ чьего-то квадрата. Итог: человек целится в фишку, а
+    // открывается город, на чьей плитке она стоит, и владельца печи
+    // не видно никогда.
+    //
+    // Два прохода: сначала фишки (они мельче и лежат сверху), потом
+    // плитки. То же правило, что в схеме: мелкий маркер выигрывает.
     for (const m of MARS) {
+      if (m.kind !== 'furn') continue;
+      const b = m.box;
+      if (b && px >= b[0] && px <= b[0] + b[2] &&
+          py >= b[1] && py <= b[1] + b[3]) return m;
+    }
+    for (const m of MARS) {
+      if (m.kind === 'furn') continue;
       const b = m.box;
       if (b && px >= b[0] && px <= b[0] + b[2] &&
           py >= b[1] && py <= b[1] + b[3]) return m;
@@ -2136,7 +2139,13 @@ function objectCardHTML(o, kind, compact) {
 
 function coordLine(o) {
   if (o.x == null || o.y == null) return '';
-  return '<div class="oc-coord">' + esc(o.x) + ' / ' + esc(o.y) + '</div>';
+  // v31.521: «внизу есть координаты, но они просто цифрами, нет слова
+  // координаты перед значением x/y».
+  // «962 / 587» без подписи читалось как ещё один показатель (вроде
+  // «гарнизон 30»), а не как место на карте. Явная подпись снимает
+  // вопрос, а сами числа остаются в формате x / y, как их пишет игра.
+  return '<div class="oc-coord">координаты ' +
+    esc(o.x) + ' / ' + esc(o.y) + '</div>';
 }
 
 function initEvents() {
@@ -2146,7 +2155,24 @@ function initEvents() {
 
   const pos = ev => {
     const r = cv.getBoundingClientRect();
-    const t = ev.touches ? ev.touches[0] : ev;
+    // v31.521: ПОЧЕМУ НЕЛЬЗЯ НАЖАТЬ НА ГОРОД С ТЕЛЕФОНА.
+    //
+    // Здесь стояло `ev.touches ? ev.touches[0] : ev`. На touchstart это
+    // работает: touches непуст. Но touchend срабатывает, когда палец УЖЕ
+    // оторван, и ev.touches в этот момент ПУСТ — t получается undefined,
+    // t.clientX бросает TypeError, обработчик умирает до hitTest.
+    //
+    // Снаружи это выглядело именно так, как описал пользователь: карта
+    // листается, а нажатие на город ничего не открывает. На компьютере
+    // работало потому, что мышь идёт другим путём (mouseup + ev.clientX).
+    //
+    // Правило координат касания: touches → changedTouches → сам евент.
+    // На touchend палец уже в changedTouches, и именно там лежит точка,
+    // которую надо отдать в hitTest.
+    const tt = ev.touches;
+    const t = (tt && tt.length ? tt[0]
+              : (ev.changedTouches && ev.changedTouches.length
+                 ? ev.changedTouches[0] : ev));
     return [t.clientX - r.left, t.clientY - r.top];
   };
 
