@@ -979,8 +979,35 @@ function cityCard(c) {
     '</button>';
 }
 
+// ТОЛЬКО ТО, ЧТО СКАН ПРИНЁС (v31.528).
+//
+// Список городов и раскопок строится из DATA.cities/DATA.excavations —
+// это САМЫЕ ДАННЫЕ СКАНА, и тут всё верно. Но каталог раньше добавлял
+// свои 169 клеток, и в «Городах» появлялись деревни из несуществующих
+// рядов: их координаты есть в каталоге, а на карте по ним ничего нет.
+// Человек кликал такую деревню, карточка открывалась, а на карте под
+// ней была пустота.
+//
+// Оставляем элементы, у которых есть координата из скана. Каталог
+// по-прежнему даёт название и бонус — но только для реальных плиток.
+function scanKeySet() {
+  const keys = new Set();
+  for (const src of [(DATA && DATA.cells), (DATA && DATA.cities),
+                     (DATA && DATA.excavations)]) {
+    if (!Array.isArray(src)) continue;
+    for (const o of src) keys.add(o.x + ',' + o.y);
+  }
+  return keys;
+}
+function onlyScanned(arr) {
+  if (!Array.isArray(arr)) return [];
+  const keys = scanKeySet();
+  if (!keys.size) return arr;          // старый файл без cells — не режем
+  return arr.filter(o => keys.has(o.x + ',' + o.y));
+}
+
 function renderCities() {
-  const all = DATA.cities || [];
+  const all = onlyScanned(DATA.cities);
   const q = SORT.q.trim().toLowerCase();
   const list = sortCities(all.filter(c => cityVisible(c) && cityMatches(c, q)));
   const hiddenTiers = Object.keys(LAYERS.tiers)
@@ -1239,13 +1266,23 @@ function tileFitSize(L, W, H) {
 }
 
 function tileLayout() {
-  // Сетка плиток. Источник — КАТАЛОГ (13×13 из скриншотов), если он
-  // загружен; иначе клетки скана (там только 6 средних рядов).
+  // Сетка плиток. Источник — TILE_CELLS(), а он с v31.528 отдаёт ТОЛЬКО
+  // ПЛИТКИ, КОТОРЫЕ ПРИНЁС СКАН: каталог даёт название, уровень и бонус,
+  // но набор клеток определяет скан.
   //
-  // Почему каталог главнее: скан не различает «Деревню» уровня 1 и
-  // «Мельничное поместье» уровня 2 — у них один тип объекта в пакете, —
-  // и не видит внешнее кольцо вовсе. Каталог знает и то, и другое,
-  // потому что снят с карточек, где название написано словами.
+  // ПОЧЕМУ НЕ ВСЯ РЕШЁТКА КАТАЛОГА. Каталог собран из скриншотов карточек
+  // и знает 169 клеток 13×13. Но скан с ПОЛНЫМ покрытием (136/136 окон,
+  // файл 03.12) приносит 78 плиток — ровно 13 колонок на 6 рядов. У
+  // каталога каждый ряд повторяет зеркальный (y=37 ≡ y=962, y=112 ≡ y=887,
+  // y=187 ≡ y=812 и так далее): это одна и та же карта, снятая в разных
+  // ракурсах, а не отдельные объекты.
+  //
+  // Пока рисовалась вся решётка, у «лишней» плитки скан не приносил
+  // объектов, зато рядом стояли города игроков — и она получала чужого
+  // владельца. Отсюда «кузя» и «FURY» на раскопках, которых скан не
+  // касался. Названия и уровни у подтверждённых плиток по-прежнему из
+  // каталога: скан не различает «Деревню» и «Мельничное поместье» — у них
+  // один тип объекта в пакете.
   const cells = TILE_CELLS();
   if (!cells.length) return null;
   const xs = [...new Set(cells.map(c => c.x))].sort((a, b) => a - b);
@@ -1363,7 +1400,20 @@ function tileOwners(cells) {
   const d = DATA || {};
   let m;
   if (Array.isArray(d.city_tags) && d.city_tags.length) {
-    m = buildOwners(cells, d.city_tags);
+    // ПО КАКИМ ПЛИТКАМ СЧИТАТЬ ЗЕМЛЮ (v31.528).
+    //
+    // Считать по всем 169 клеткам каталога нельзя: каталог знает раскладку
+    // всей карты, а скан за проход принёс только часть плиток. Города,
+    // попавшие в НЕПРОВЕРЕННУЮ клетку, давали ей владельца — и в легенде
+    // появлялись альянсы, которых на подтверждённых плитках нет вовсе
+    // («кузя» 4 города, «FURY» 7, «SBS» 22): все они стоят в верхних и
+    // внешних рядах, куда скан этот раз не дошёл.
+    //
+    // Поэтому границы клеток строятся по сетке скана — то есть по тем же
+    // узлам, что и у каталога (они совпадают: 37…962 с тем же неровным
+    // шагом), — но заполняются только ПОДТВЕРЖДЁННЫЕ плитки.
+    const known = cells.filter(c => c.scanned !== false);
+    m = buildOwners(known.length ? known : cells, d.city_tags);
   } else if (d.owners && typeof d.owners === 'object') {
     m = new Map();
     Object.keys(d.owners).forEach(k => m.set(k, d.owners[k]));
@@ -1388,8 +1438,25 @@ function tileOwners(cells) {
   //   land_alliance — чьи города в клетке (цвет заливки).
   for (const c of cells) {
     const key = c.x + ',' + c.y;
+    // ПЛИТКА, КОТОРУЮ СКАН НЕ ВИДЕЛ, ВЛАДЕЛЬЦА НЕ ПОЛУЧАЕТ (v31.528).
+    //
+    // Здесь и рождались «кузя» и «FURY»: у каталоговой плитки в верхнем
+    // ряду (37,37) скан объектов не приносил вовсе, но рядом стояли
+    // четыре города игрока «кузя» — и buildOwners() по границам клеток
+    // ставил его владельцем плитки. На карточке объекта это читалось как
+    // «раскопка принадлежит кузе», хотя про эту раскопку не известно
+    // ничего. Теперь земля считается ТОЛЬКО там, где скан был.
+    if (c.scanned === false) continue;
     const land = m.get(key) || null;
-    const objTag = c.obj_alliance || c.alliance || null;
+    // ЧТО ИМЕННО ЛЕЖИТ В c.alliance (v31.528).
+    //
+    // Скан кладёт в alliance ТЕГ ОБЪЕКТА, если он есть, иначе — тег ЗЕМЛИ.
+    // То есть по одному полю alliance не отличить «эта раскопка UFS» от
+    // «эта раскопка свободна, но стоит на земле UFS». Отличает второе
+    // поле: obj_alliance есть всегда, когда данные собраны с v31.526.
+    // Раз поле присутствует — alliance больше не считается тегом объекта.
+    const hasObjField = Object.prototype.hasOwnProperty.call(c, 'obj_alliance');
+    const objTag = hasObjField ? c.obj_alliance : (c.alliance || null);
     if (!objTag && !land) continue;
     const rec = land
       ? Object.assign({}, land)
@@ -1450,7 +1517,10 @@ function TILE_CELLS() {
   if (Array.isArray(window._TILES) && window._TILES.length) return window._TILES;
   const cat = (CAT && Array.isArray(CAT.cells)) ? CAT.cells : null;
   if (cat && cat.length) {
-    const out = cat.map(c => ({
+    // let, а не const: ниже список урезается до подтверждённых сканом
+    // плиток (v31.528). С const присваивание падало бы с TypeError в
+    // консоли, и карта не нарисовалась бы вовсе.
+    let out = cat.map(c => ({
       x: c.x, y: c.y,
       kind: c.kind === 'excavation' ? 'excavation'
           : (c.kind === 'king_city' ? 'king_city' : 'bonus_city'),
@@ -1476,17 +1546,56 @@ function TILE_CELLS() {
     // В итоге карточка писала «владелец: нет — объект ничей» про деревню,
     // которая в игре подписана «[ALFA] Деревня». Пользователь показал это
     // скриншотами 21:58: сличение с игрой разошлось ровно здесь.
+    // ГЛАВНЫЙ ИСТОЧНИК — DATA.cells, И ОН НЕ ПЕРЕЗАПИСЫВАЕТСЯ (v31.528).
+    //
+    // cells — уже СЛИТЫЕ данные скана: в них лежат alliance (тег объекта,
+    // если он есть), obj_alliance (он же отдельным полем, в том числе
+    // null) и land_alliance (земля). А cities и excavations — сырые списки,
+    // где есть только alliance, и у раскопки там лежит именно ТЕГ ОБЪЕКТА,
+    // а поля obj_alliance нет вовсе.
+    //
+    // Раньше все три списка писались в один Map подряд, и excavations
+    // затирал cells: у раскопки (962,500) терялся obj_alliance, страница
+    // видела «поля нет» и принимала alliance за землю. В карточке это
+    // выглядело как «владелец: нет» у раскопки, которая в игре подписана
+    // владельцем FSВ.
+    //
+    // Поэтому cells идут первыми и имеют приоритет; сырые списки только
+    // ДОПОЛНЯЮТ отсутствующие ключи (старые файлы, где cells нет).
     const scan = new Map();
-    for (const src of [(DATA && DATA.cells), (DATA && DATA.cities),
-                       (DATA && DATA.excavations)]) {
+    const srcs = [(DATA && DATA.cells), (DATA && DATA.cities),
+                  (DATA && DATA.excavations)];
+    for (const src of srcs) {
       if (!Array.isArray(src)) continue;
-      for (const s of src) scan.set(s.x + ',' + s.y, s);
+      for (const s of src) {
+        const k = s.x + ',' + s.y;
+        if (scan.has(k)) continue;   // cells уже дал полные данные
+        scan.set(k, s);
+      }
     }
     for (const c of out) {
       const s = scan.get(c.x + ',' + c.y);
+      // ПОДТВЕРДИЛ ЛИ СКАН ЭТУ ПЛИТКУ (v31.528).
+      //
+      // Каталог собран из 181 скриншота и знает всю решётку 13×13. Скан
+      // за один проход приносит только часть плиток: в присланном файле
+      // 03.12 их 78 против 169 в каталоге. Название и уровень у
+      // неподтверждённой плитки остаются из каталога (они сняты с
+      // карточки игры), а ВЛАДЕЛЬЦА у неё нет: чей это объект и чья под
+      // ним земля, скан не видел. Выдавать соседские города за владельца
+      // нельзя — именно так на карте появлялись «кузя» и «FURY» на
+      // плитках, которых скан не касался.
+      c.scanned = !!s;
       if (!s) continue;
       if (s.alliance != null) c.alliance = s.alliance;
-      if (s.obj_alliance != null) c.obj_alliance = s.obj_alliance;
+      // ВАЖНО: obj_alliance переносится ВСЕГДА, в том числе когда он null.
+      //
+      // Это не значение, а ПРИЗНАК: «данные собраны версией, которая знает
+      // владельца объекта отдельно от земли». Пропустив null, мы теряли
+      // сам факт, что поля нет, — и дальше страница принимала землю
+      // (alliance) за владельца объекта. Именно так свободная раскопка
+      // (37,187) показывала «владелец UFS», хотя UFS — это земля под ней.
+      c.obj_alliance = (s.obj_alliance !== undefined ? s.obj_alliance : null);
       if (s.land_alliance !== undefined) c.land_alliance = s.land_alliance;
       if (s.obj_under_land) c.obj_under_land = s.obj_under_land;
       if (s.until != null) c.until = s.until;
@@ -1504,6 +1613,42 @@ function TILE_CELLS() {
     // появлялась лишняя колонка 487 и лишний ряд 487: сетка становилась
     // 14×14 с пустыми полосами, а штаб стоял не по центру.
     // Медиана по осям даёт настоящий центр при любом неравномерном шаге.
+    // ТОЛЬКО ПЛИТКИ, КОТОРЫЕ СКАН РЕАЛЬНО ПРИНЁС (v31.528).
+    //
+    // Каталог собран из скриншотов карточек и знает ВСЮ решётку 13×13.
+    // Но скан с полным покрытием (136/136 окон, файл 03.12) приносит
+    // 78 плиток — это ровно 13 колонок на 6 рядов. Значит каталог
+    // описывает не ту сетку: у него 13 рядов, и каждый ряд повторяет
+    // зеркальный (y=37 ≡ y=962, y=112 ≡ y=887, y=187 ≡ y=812 …) —
+    // это скриншоты одной карты, снятые в разных ракурсах, а не
+    // отдельные объекты.
+    //
+    // Вред от «лишних» рядов был не косметическим: у плитки, которой на
+    // карте нет, скан не приносил объектов, зато рядом стояли города
+    // игроков — и она получала чужого владельца. Так на карте появлялись
+    // «кузя» и «FURY» на раскопках, которых скан не касался.
+    //
+    // Поэтому рисуем только подтверждённое: плитка есть в каталоге →
+    // берём у него название, уровень, бонус; плитки нет в скане → её на
+    // карте нет вовсе. Это честнее, чем рисовать 169 клеток и половину
+    // из них выдумывать.
+    const scannedKeys = new Set();
+    for (const src of [(DATA && DATA.cells), (DATA && DATA.cities),
+                       (DATA && DATA.excavations)]) {
+      if (!Array.isArray(src)) continue;
+      for (const s of src) scannedKeys.add(s.x + ',' + s.y);
+    }
+    if (scannedKeys.size) {
+      const keep = out.filter(c => scannedKeys.has(c.x + ',' + c.y));
+      // Штаб скан тоже приносит (kind=king_city), но на всякий случай
+      // не теряем его, если он оказался только в каталоге.
+      const hub = out.find(c => c.kind === 'king_city');
+      if (hub && !keep.some(c => c.x === hub.x && c.y === hub.y)) {
+        keep.push(hub);
+      }
+      if (keep.length) out = keep;
+    }
+
     if (!out.some(c => c.kind === 'king_city')) {
       const colOf = a => [...new Set(a)].sort((x, y) => x - y);
       const xsAll = colOf(out.map(c => c.x));
@@ -1967,12 +2112,27 @@ function drawTiles(g, W, H) {
     // Порог 84 px был выставлен так, что на телефоне (плитка ~26 px) и на
     // ноутбуке «вся карта» (~63 px) тега не было вообще. Тег короткий,
     // читается с 40 px — с этого размера и показываем.
-    if (showAlly && own) {
-      const t = own.alliance;
+    // ТЕГ НА ПЛИТКЕ — ЭТО ВЛАДЕЛЕЦ САМОГО ОБЪЕКТА, А НЕ ЗЕМЛИ (v31.528).
+    //
+    // В игре плашка «[ALFA] Деревня» стоит только на ЗАХВАЧЕННОМ объекте.
+    // У свободной раскопки плашки нет вовсе, хотя клетка может быть
+    // закрашена цветом чужой земли. Раньше сюда попадал own.alliance —
+    // а он равен земле, когда у объекта тега нет. На карте это давало
+    // плашку «UFS» над свободной раскопкой и читалось как «раскопка UFS».
+    const objTagTile = own && own.obj_alliance;
+    if (showAlly && objTagTile) {
+      const t = objTagTile;
       const fsA = Math.max(7, Math.round(s * 0.095));
       g.font = '700 ' + fsA + 'px -apple-system,Segoe UI,sans-serif';
+      // ПЛАШКА НЕ ДОЛЖНА ЗАКРЫВАТЬ НАЗВАНИЕ (v31.528).
+      //
+      // На карте 13×6 плитка стала ниже (было 13×13), а плашка альянса
+      // и плашка названия считают высоту от стороны плитки — и на
+      // маленькой стороне они наезжали друг на друга. Ограничиваем
+      // плашку долей ВЫСОТЫ клетки, а не стороны.
       const aw = Math.min(s * 0.62, g.measureText(t).width + 8);
-      const ah = Math.max(11, Math.round(s * 0.135));
+      const ah = Math.min(Math.max(10, Math.round(s * 0.115)),
+                          Math.max(10, Math.round(s * 0.30)));
       const ax = tx + s - aw - Math.max(1.5, s * 0.02);
       const ay = ty + Math.max(1.5, s * 0.02);
       // Плашка цвета альянса с тёмной кромкой — как в игре.
@@ -2565,8 +2725,14 @@ function objectCardHTML(o, kind, compact) {
     }
   } catch (e) { own0 = null; }
 
-  const objTag = o.obj_alliance || (own0 && own0.obj_alliance)
-    || o.alliance || null;
+  // ТО ЖЕ РАЗЛИЧЕНИЕ, ЧТО И НА ПЛИТКЕ (v31.528): obj_alliance есть →
+  // alliance уже не тег объекта, а земля. Без этой проверки карточка
+  // свободной раскопки писала «владелец UFS» — то есть выдавала землю
+  // соседей за захват самого объекта.
+  const hasObjField2 = Object.prototype.hasOwnProperty.call(o, 'obj_alliance');
+  const objTag = hasObjField2
+    ? (o.obj_alliance || (own0 && own0.obj_alliance) || null)
+    : (o.alliance || (own0 && own0.obj_alliance) || null);
   const landSrc = (o.land_alliance !== undefined)
     ? o.land_alliance
     : (own0 && own0.land_alliance !== undefined
