@@ -123,6 +123,53 @@ canvas.drag{cursor:grabbing}
   white-space:nowrap;letter-spacing:-.01em}
 .ally-sub{color:var(--dim2);font-weight:400;margin-left:5px}
 
+/* ── РАСКРЫТИЕ АЛЬЯНСА (v31.533) ───────────────────────────────────────
+   Строка альянса стала кнопкой, под ней — доход одной строкой, а по клику
+   раскрывается список объектов. Всё в одной колонке панели слева. */
+.ally-block{display:flex;flex-direction:column;gap:1px}
+.ally-block .ally-row{
+  border:0;background:transparent;padding:2px 0;cursor:pointer;
+  font:inherit;color:inherit;text-align:left;width:100%;border-radius:6px;
+}
+.ally-block .ally-row:hover{background:var(--panel2)}
+.ally-block.open .ally-row{background:var(--panel2)}
+/* Доход второй строкой, с отступом под тег: он относится к альянсу, а не
+   к полосе, и выравнивание по тегу читается как «продолжение» строки. */
+.ally-inc{font-size:10.5px;color:var(--dim);padding-left:52px;
+  letter-spacing:-.01em;line-height:1.3}
+.ally-total{font-size:11px;color:var(--dim);border-top:1px solid var(--line);
+  margin-top:5px;padding-top:5px;line-height:1.45}
+.ally-bonus{color:var(--furn)}
+
+/* Раскрытый альянс: объекты и суммы бонусов. */
+.ally-detail{margin:3px 0 6px 7px;padding-left:8px;
+  border-left:2px solid var(--line);display:flex;flex-direction:column;gap:3px}
+.ad-head{font-size:10.5px;color:var(--dim2);text-transform:uppercase;
+  letter-spacing:.03em}
+.ad-objs{display:flex;flex-direction:column;gap:4px}
+/* Объект — блок в две строки: имя с координатами, под ним доход. */
+.ally-obj{display:flex;flex-direction:column;gap:0;font-size:11px;
+  line-height:1.3}
+.ao-line{display:flex;align-items:center;gap:4px;min-width:0}
+.ao-dot{width:6px;height:6px;border-radius:2px;background:var(--exc);
+  flex:0 0 auto}
+.ao-dot.exc{background:var(--furn);border-radius:50%}
+/* Название обрезается многоточием: перенос ломал строку на три части. */
+.ao-name{flex:1;color:var(--text);min-width:0;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+.ao-xy{color:var(--dim2);font-size:10px;white-space:nowrap;flex:0 0 auto}
+/* Доход под названием, с отступом на ширину точки и зазора. */
+.ao-inc{color:var(--dim);font-size:10.5px;padding-left:10px;
+  font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis}
+
+/* Бонусы — отдельно: их складывают, а не перечисляют по объектам. */
+.ally-bonuses{margin-top:2px;display:flex;flex-direction:column;gap:1px}
+.ab-head{font-size:10px;color:var(--dim2)}
+.ab-row{display:flex;justify-content:space-between;gap:8px;font-size:10.5px;
+  color:var(--dim);font-variant-numeric:tabular-nums}
+.ab-row b{color:var(--furn);font-weight:700}
+
 /* ally: светлый квадрат земли — тот же вид, что заливка плитки */
 .legend .sq{width:12px;height:12px;display:inline-block;border-radius:3px}
 .legend .note{font-size:11px;color:var(--dim2);margin-top:2px;line-height:1.4;grid-column:1/-1}
@@ -424,6 +471,8 @@ let CAT = null;
 let DATA = null;
 let TAB = 'cities';
 let SEL = null;
+// Раскрытый в панели альянс (v31.533). null — все строки свёрнуты.
+let OPEN_ALLY = null;
 let MARS = [];
 const VIEW = {scale: 1, ox: 0, oy: 0, fitted: false};
 const SORT = {cities: 'tier', q: ''};
@@ -751,9 +800,55 @@ function mergeCatalog() {
 
   // Печи, которых скан не видел, но которые есть в каталоге, — тоже в
   // список: пропустить печь значит не показать половину карты альянсов.
-  const known = new Set((DATA.furnaces || []).map(f => f.x + ',' + f.y));
+  //
+  // НО ПЕЧЬ НЕ ДВИГАЕТСЯ, А КООРДИНАТЫ В КАТАЛОГЕ НЕТОЧНЫЕ (v31.532).
+  //
+  // Печь — неотделимое здание: её координаты на карте постоянны. Значит
+  // «скан не видел печь X» и «каталог знает печь X с другими x,y» — это
+  // ОДНА И ТА ЖЕ печь, а не две разные. Склейка по точному «x,y» этого не
+  // видит и заводит дубль.
+  //
+  // На файле 0946 это и произошло:
+  //   скан     k729 (301, 26)  cursed of kings
+  //   каталог  k729 (251, 23)  cursed of kings
+  //   расстояние 50 карты, один владелец, один тег — это одна печь.
+  // На карте появлялись ДВА фиолетовых кружка с подписью k729 рядом друг
+  // с другом, а счётчик «печей альянсов» показывал 15 при 14 в файле.
+  //
+  // Поэтому вторая склейка — по ТЕГУ И БЛИЗОСТИ. Порог 70 карты: печь
+  // занимает клетку 75, две РАЗНЫЕ печи одного альянса ближе клетки друг
+  // к другу не стоят (проверено: минимальное расстояние между разными
+  // печами в этом скане — 137). Совпадение по координатам при этом
+  // остаётся первым и главным: оно точное и порога не требует.
+  const FURN_MATCH_DIST = 70;
+  const scanned = (DATA.furnaces || []).slice();
+  const sameFurnace = (tag, x, y) => {
+    let best = null, bd = Infinity;
+    for (const f of scanned) {
+      const ft = f.tag || f.alliance || '';
+      if (ft !== tag) continue;
+      const dd = Math.hypot(f.x - x, f.y - y);
+      if (dd < bd) { bd = dd; best = f; }
+    }
+    return (best && bd <= FURN_MATCH_DIST) ? best : null;
+  };
+
+  const known = new Set(scanned.map(f => f.x + ',' + f.y));
+  const taken = new Set();
   for (const c of (CAT.furnaces || [])) {
-    if (known.has(c.x + ',' + c.y)) continue;
+    const key = c.x + ',' + c.y;
+    if (known.has(key) || taken.has(key)) continue;
+    taken.add(key);
+    const twin = sameFurnace(c.tag, c.x, c.y);
+    if (twin) {
+      // Та же печь, координаты в каталоге неточные. Координаты остаются
+      // сканные — скан свежее, — а из каталога добираем то, чего в пакете
+      // нет вовсе: максимум прочности, войска, состояние.
+      if (twin.hp_max == null && c.hp != null) twin.hp_max = c.hp;
+      if (twin.troops == null && c.troops != null) twin.troops = c.troops;
+      if (twin.status == null && c.status) twin.status = c.status;
+      continue;
+    }
     DATA.furnaces = DATA.furnaces || [];
     DATA.furnaces.push({
       x: c.x, y: c.y, alliance: c.tag, owner: c.name,
@@ -828,6 +923,26 @@ function renderCards() {
   $('cards').innerHTML = items.map(it =>
     '<div class="tile"><div class="n">' + esc(fmtNum(it.n)) + '</div>' +
     '<div class="t">' + it.t + '</div></div>').join('') + allyBoard(d);
+
+  // КЛИК ПО АЛЬЯНСУ РАСКРЫВАЕТ ЕГО (v31.533).
+  //
+  // Слушатель вешается здесь, а не в renderAll: innerHTML пересобирается
+  // на каждый рендер, и слушатели на старых узлах умирали бы вместе с
+  // ними. Один обработчик на контейнер переживает перерисовку.
+  $('cards').querySelectorAll('.ally-row').forEach(btn => {
+    btn.addEventListener('click', ev => {
+      ev.stopPropagation();
+      const tag = btn.dataset.ally;
+      OPEN_ALLY = (OPEN_ALLY === tag) ? null : tag;
+      renderCards();
+      // Прокрутить к раскрытой строке: панель может быть длинной, и
+      // раскрытие ниже сгиба выглядело бы как «клик не сработал».
+      const open = $('cards').querySelector('.ally-block.open');
+      if (open && open.scrollIntoView) {
+        open.scrollIntoView({block: 'nearest', behavior: 'smooth'});
+      }
+    });
+  });
 }
 
 // СВОДКА «КТО СКОЛЬКО ЗАНЯЛ» (v31.525). Отдельной строкой под счётчиками,
@@ -837,71 +952,129 @@ function renderCards() {
 // Это единственное место, где видны альянсы БЕЗ своей печи. Оболочки
 // территорий строятся вокруг печи, и ALFA на скане 02.12 в них не попала
 // вовсе — при 261 городе на карте. По плиткам она первая.
+// ПАНЕЛЬ «КТО СКОЛЬКО ЗАНЯЛ» (v31.525, переписана в v31.533).
+//
+// Отдельной полосой под счётчиками, а не четвёртой плиткой: плитки
+// отвечают «что на карте», а эта полоса — «чья она и что это даёт».
+//
+// СЧИТАЕТСЯ ТЕМ ЖЕ ПРОХОДОМ, ЧТО И КРАСИТ КАРТУ. Раньше здесь
+// агрегировался d.alliances (знает только шесть рядов скана), а заливка
+// шла по владельцу объекта — карта и легенда говорили разное. Теперь обе
+// стороны берут allyStats(), одна функция на всё.
+//
+// КЛИК ПО СТРОКЕ РАСКРЫВАЕТ АЛЬЯНС: список его объектов с доходом
+// каждого, суммы и бонусы. Просьба 03.12.
 function allyBoard(d) {
-  // СЧИТАЕМ ПО ТОЙ ЖЕ СЕТКЕ, ЧТО И КРАСИМ.
-  // d.alliances приходит из скана и знает только шесть его рядов. Если
-  // полоса показывала бы одно, а карта другое — это хуже, чем не показывать
-  // вовсе. Поэтому при наличии city_tags сводка считается по владельцам
-  // плиток, ровно тем же объектам, что и заливка.
-  const owners = tileOwners(TILE_CELLS());
-  let list;
-  if (owners && owners.size) {
-    // ЛЕГЕНДА СЧИТАЕТ ТО ЖЕ, ЧТО КРАСИТ КАРТУ (v31.531).
-    //
-    // Раньше здесь агрегировался o.alliance — а это «чья земля по городам
-    // игроков». После перехода на владельца объекта заливка и легенда
-    // начали бы говорить разное: на карте 10 цветных клеток по шести
-    // альянсам, а в легенде — 24 клетки по двенадцати, с кузей, FURY и
-    // RCW, которых на карте нет вовсе.
-    //
-    // Считаем ровно то поле, которым красим: obj_alliance.
-    const agg = new Map();
-    let landOnly = 0;
-    owners.forEach(o => {
-      const tag = o.obj_alliance || null;
-      if (!tag) {
-        // Клетка с землёй, но без владельца объекта: в легенду не идёт,
-        // отдельным счётчиком — чтобы не пропало молча.
-        landOnly += 1;
-        return;
-      }
-      let r = agg.get(tag);
-      if (!r) { r = {alliance: tag, tiles: 0, cities: 0}; agg.set(tag, r); }
-      r.tiles += 1;
-      r.cities += (o.cities || 0);
-    });
-    list = [...agg.values()].sort((a, b) => b.tiles - a.tiles);
-    if (!list.length && landOnly) {
-      return '<div class="ally-board empty">Захваченных объектов в этом ' +
-        'скане нет: ни у одного города с бонусом или раскопки владельца ' +
-        'не было.</div>';
-    }
-  } else {
-    list = d.alliances || [];
-  }
+  const st = allyStats();
+  const list = st.list;
   if (!list.length) {
-    return '<div class="ally-board empty">Занятой земли в этом скане нет: ' +
-      'городов альянсов на плитках не встретилось.</div>';
+    return '<div class="ally-board empty">Захваченных объектов в этом ' +
+      'скане нет: ни у одного города с бонусом или раскопки владельца ' +
+      'не было.</div>';
   }
+
   const max = Math.max.apply(null, list.map(a => a.tiles)) || 1;
   const rows = list.map(a => {
-    const col = ALLY_EDGE(a.alliance);
+    // ПОЛЕ НАЗЫВАЕТСЯ tag, А НЕ alliance (v31.533).
+    //
+    // allyStats() складывает записи как {tag, tiles, cities, …}. Первая
+    // версия панели читала a.alliance — и на экране теги стали пустыми
+    // плашками: esc(undefined) даёт '', ALLY_EDGE(undefined) — null,
+    // background:null. Список из девяти безымянных полос. Держим имя
+    // поля в одном виде: tag.
+    const col = ALLY_EDGE(a.tag);
     const w = Math.max(4, Math.round(100 * a.tiles / max));
-    return '<div class="ally-row" data-ally="' + esc(a.alliance) + '">' +
-      '<span class="ally-tag" style="background:' + col + '">' +
-        esc(a.alliance) + '</span>' +
-      '<span class="ally-bar"><i style="width:' + w + '%;background:' + col +
-        '"></i></span>' +
-      // «N гор.» УБРАНО (v31.531). Это было число городов ИГРОКОВ в
-      // клетках — к захваченным объектам оно не относится. В строке
-      // «FSB — 3 плит., 116 гор.» цифра 116 читалась как «116 захваченных
-      // городов», хотя городов с бонусом у FSB три. Осталось только то,
-      // что действительно посчитано: сколько плиток захвачено.
-      '<span class="ally-n">' + esc(fmtNum(a.tiles)) + ' плит.' +
-      '</span></div>';
+    const open = OPEN_ALLY === a.tag;
+    // Вторая строка — доход. Он и есть главный ответ: «8 плиток» само по
+    // себе не говорит, стоит ли этот альянс трогать.
+    const inc = [];
+    if (a.crystal) inc.push(fmtNum(a.crystal) + ' кр/ч');
+    if (a.coal) inc.push(fmtNum(a.coal) + ' угля/ч');
+    return '<div class="ally-block' + (open ? ' open' : '') + '">' +
+      '<button class="ally-row" data-ally="' + esc(a.tag) + '">' +
+        '<span class="ally-tag" style="background:' + col + '">' +
+          esc(a.tag) + '</span>' +
+        '<span class="ally-bar"><i style="width:' + w + '%;background:' + col +
+          '"></i></span>' +
+        '<span class="ally-n">' + esc(fmtNum(a.tiles)) + ' плит.' +
+        '</span></button>' +
+      '<div class="ally-inc">' + esc(inc.join(' · ') || 'доход не подтверждён') +
+        '</div>' +
+      (open ? allyDetail(a) : '') +
+    '</div>';
   }).join('');
+
+  const t = st.total;
+  const totInc = [];
+  if (t.crystal) totInc.push(fmtNum(t.crystal) + ' кр/ч');
+  if (t.coal) totInc.push(fmtNum(t.coal) + ' угля/ч');
+  const totBonus = bonusText(t.bonus);
+
   return '<div class="ally-board"><div class="ally-title">' +
-    'Захваченные объекты</div>' + rows + '</div>';
+    'Захваченные объекты</div>' + rows +
+    '<div class="ally-total">Всего <b>' + esc(fmtNum(t.tiles)) + '</b> ' +
+      'объектов · ' + esc(totInc.join(' · ') || 'доход не подтверждён') +
+      (totBonus ? '<br><span class="ally-bonus">' + esc(totBonus) + '</span>' : '') +
+    '</div></div>';
+}
+
+// РАСКРЫТЫЙ АЛЬЯНС: список объектов и суммы (v31.533).
+//
+// Порядок строк — как на карте слева направо и сверху вниз: сначала по
+// убыванию y (верх карты), потом по возрастанию x. Так список читается
+// вдоль той полосы, которую альянс занимает.
+function allyDetail(a) {
+  if (!a || !a.objects) return '';
+  const objs = a.objects.slice().sort((p, q) =>
+    (q.y - p.y) || (p.x - q.x));
+  // ВЁРСТКА СТРОКИ ОБЪЕКТА — ДВЕ СТРОКИ, А НЕ ОДНА (v31.533).
+  //
+  // Первая версия ставила всё в один flex: точка, название, координаты,
+  // доход. В узкой панели (≈260 px) сумма не влезала, название сжималось
+  // до «Раскопки», а «цитадели» и «337/962» падали на отдельные строки —
+  // получалось три строки рваного текста, где доход стоял ПЕРЕД
+  // названием. Читалось как ошибка данных, хотя числа были верные.
+  //
+  // Теперь: сверху точка, название (обрезается многоточием) и координаты
+  // справа; снизу, с отступом под название, — доход. Ничего не переносится
+  // и не наезжает при любой ширине.
+  const rows = objs.map(c => {
+    const isExc = c.kind === 'excavation';
+    const name = c.name || (isExc ? 'Раскопки цитадели' : 'Город');
+    const inc = [];
+    if (c.crystal_h != null) inc.push(fmtNum(c.crystal_h) + ' кр/ч');
+    if (c.coal_h != null) inc.push(fmtNum(c.coal_h) + ' угля/ч');
+    return '<div class="ally-obj">' +
+      '<div class="ao-line">' +
+        '<span class="ao-dot' + (isExc ? ' exc' : '') + '"></span>' +
+        '<span class="ao-name">' + esc(name) + '</span>' +
+        '<span class="ao-xy">' + esc(c.x) + '/' + esc(c.y) + '</span>' +
+      '</div>' +
+      '<div class="ao-inc">' + esc(inc.join(' · ') || 'доход не подтверждён') +
+      '</div>' +
+      '</div>';
+  }).join('');
+
+  // Бонусы отдельным блоком: их складывают, а не перечисляют по объектам.
+  const bl = [...a.bonus.entries()]
+    .sort((x, y) => bonusRank(x[0]) - bonusRank(y[0]));
+  const bonus = bl.length
+    ? '<div class="ally-bonuses"><div class="ab-head">Бонусы (сумма по ' +
+      esc(fmtNum(a.tiles)) + ' объектам)</div>' + bl.map(([k, v]) =>
+        '<div class="ab-row"><span>' + esc(BONUS_KIND[k] || k) + '</span>' +
+        '<b>+' + esc(fmtPct(v)) + '%</b></div>').join('') + '</div>'
+    : '<div class="ally-bonuses"><div class="ab-head">Бонусы</div>' +
+      '<div class="ab-row"><span>не подтверждены</span></div></div>';
+
+  return '<div class="ally-detail">' +
+    '<div class="ad-head">' +
+      '<span>' + esc(fmtNum(a.cities)) + ' город' +
+        (a.cities === 1 ? '' : 'а') + '</span>' +
+      (a.exc ? '<span> · ' + esc(fmtNum(a.exc)) + ' раскопк' +
+        (a.exc === 1 ? 'а' : 'и') + '</span>' : '') +
+    '</div>' +
+    '<div class="ad-objs">' + rows + '</div>' + bonus +
+    '</div>';
 }
 
 function renderLegend() {
@@ -1089,9 +1262,20 @@ function renderExc() {
 function furnCard(f) {
   const sel = SEL && SEL.kind === 'furn' && SEL.no === f._no ? ' sel' : '';
   const facts = [];
-  if (f.hp != null) facts.push('<span>прочность <i>' + esc(fmtNum(f.hp)) + '</i></span>');
-  if (f.level != null) facts.push('<span>уровень <i>' + esc(f.level) + '</i></span>');
-  if (f.parts != null) facts.push('<span>частей <i>' + esc(f.parts) + '</i></span>');
+  // В КАРТОЧКЕ ПЕЧИ ТОЛЬКО ПРОВЕРЕННОЕ (v31.533).
+  //
+  // Раньше здесь стояли прочность дробью, уровень, войска, состояние и
+  // число частей. Просьба 03.12: «прочность печи можно убрать, так же
+  // надпись частей и уровень, чтобы не было». Обоснование по каждому:
+  //
+  //   прочность и войска — из каталога, снятого со скриншотов один раз;
+  //     пакет отдаёт 200000 у всех печей всегда, то есть текущего
+  //     значения в данных нет вовсе;
+  //   уровень — заглушка 1 в коде («окно, наблюдено Lv.1»), пакет его не
+  //     присылает;
+  //   части — посчитаны по близости координат, а не взяты из пакета.
+  //
+  // Остаются координаты: они пришли из пакета и сверены с игрой.
   facts.push('<span>координаты <i>' + esc(f.x) + ' / ' + esc(f.y) + '</i></span>');
   return '<button class="item' + sel + '" data-kind="furn" data-no="' + f._no +
     '" data-x="' + esc(f.x) + '" data-y="' + esc(f.y) + '">' +
@@ -2295,61 +2479,117 @@ function drawTiles(g, W, H) {
     ? DATA.furnaces
     : ((CAT && CAT.furnaces) || []);
   if (furns.length) {
-    const kx = (L.maxX - L.minX) / Math.max(1, L.cols - 1);
-    const ky = (L.maxY - L.minY) / Math.max(1, L.rows - 1);
-    const R = Math.max(6, s * 0.20);
-    // ГРАНИЦЫ КАРТЫ В ЭКРАННЫХ КООРДИНАТАХ. Печи стоят ВНЕ сетки
-    // городов — их x/y выходят за 37…962 (например 100/45 или 978/899).
-    // Без ограничения фишка уезжала за прямоугольник карты в пустое поле
-    // и выглядела как случайная точка на экране, а не как объект на карте.
+    // ПЕЧЬ — ЭТО БЕЙДЖ В СВОЕЙ КЛЕТКЕ, А НЕ КРУГ ПОВЕРХ КАРТЫ (v31.532).
     //
-    // Ограничиваем ЦЕНТР фишки, оставляя по краю радиус: круг остаётся
-    // целым и касается края изнутри, а не наполовину срезан.
-    const gx0 = TILE.px, gy0 = TILE.py;
-    const gx1 = TILE.px + gwAll, gy1 = TILE.py + ghAll;
-    const clampX = v => Math.max(gx0 + R, Math.min(gx1 - R, v));
-    const clampY = v => Math.max(gy0 + R, Math.min(gy1 - R, v));
+    // ЧТО БЫЛО НЕ ТАК. Фишка рисовалась кругом R = 0.20·s в точке печи,
+    // пересчитанной БЕЗ округления к сетке (tileScreenX от края карты).
+    // Печь стоит не в узле сетки, а рядом (100/45 при узле 112/37), и круг
+    // уезжал в промежуток между плитками. Подпись ставилась ПОД кругом и
+    // на нижнем ряду попадала ровно на белую плашку названия: на скриншоте
+    // пользователя «Деревня» читается как «еревня», «Раскопки» — как
+    // «Раскоп…», потому что тёмные плашки k729/SBS/BETA лежали поверх слов.
+    //
+    // В ИГРЕ (кадр 09:46) печь — это башня ВНУТРИ клетки и тёмная плашка с
+    // тегом у её основания. Ничего не перекрыто, потому что башня стоит в
+    // середине клетки, а название — в её нижней части.
+    //
+    // ЧТО ДЕЛАЕМ. Печь привязывается к клетке тем же правилом границ, что
+    // и земля в buildOwners (квадрат ±37.5, но не меньше полушага — там же
+    // объяснение про шаг 87–88 у королевского города). В клетке рисуется
+    // компактный бейдж с тегом альянса, прижатый к левому краю ПОД бейджем
+    // уровня.
+    //
+    // Почему именно туда. Зоны плитки заняты так: левый верх — уровень,
+    // правый верх — тег объекта, центр — здание, низ — название. Свободна
+    // узкая полоса слева между уровнем и названием — в неё бейдж и встаёт.
+    // Он НИКОГДА не выходит за плитку (координаты и ширина зажимаются) и не
+    // наезжает на название, из-за которого и была вся жалоба.
+    const HALF = 37.5;
+    const boxesOf = (arr) => arr.map((v, i) => {
+      const dl = i > 0 ? v - arr[i - 1] : 0;
+      const dr = i < arr.length - 1 ? arr[i + 1] - v : 0;
+      return [v, v - Math.max(HALF, dl / 2), v + Math.max(HALF, dr / 2)];
+    });
+    const xb = boxesOf(L.xs), yb = boxesOf(L.ys);
+    const cellOf = (v, bs) => {
+      for (const [node, lo, hi] of bs) if (v >= lo && v < hi) return node;
+      return null;
+    };
+    const nearest = (v, arr) => arr.reduce(
+      (b, n) => (Math.abs(n - v) < Math.abs(b - v) ? n : b), arr[0]);
+    const cellFor = (x, y) => {
+      const cx = cellOf(x, xb), cy = cellOf(y, yb);
+      return {x: cx != null ? cx : nearest(x, L.xs),
+              y: cy != null ? cy : nearest(y, L.ys),
+              exact: cx != null && cy != null};
+    };
+
+    // В одну клетку может прийтись ДВЕ печи (файл 0946: клетка 337/37 —
+    // k729 и SBS). Вторая встаёт строкой ниже, а не поверх первой.
+    const used = new Map();
+
     for (const f of furns) {
-      const fx = tileScreenX(f.x, L, kx, s);
-      const fy = tileScreenY(f.y, L, ky, s);
-      if (fx == null || fy == null) continue;
-      const cx = clampX(fx + s / 2), cy = clampY(fy + s / 2);
+      const c = cellFor(f.x, f.y);
+      if (!c.exact) continue;                 // вне карты — не рисуем
+      const p0 = tileScreen(c.x, c.y);
+      if (!p0) continue;
+      const [tx, ty] = p0;
+
       const tag = f.tag || f.alliance || '';
+      if (!tag) continue;
+
+      const fs = Math.max(6, Math.round(s * 0.105));
+      g.font = '700 ' + fs + 'px -apple-system,Segoe UI,sans-serif';
+      const tw = g.measureText(tag).width;
+      const bh = Math.max(9, Math.round(s * 0.135));
+      const bw = Math.min(tw + 5, s - 4);
+
+      // Строка внутри клетки: 0 — первая печь, 1 — вторая.
+      const row = used.get(c.x + ',' + c.y) || 0;
+      used.set(c.x + ',' + c.y, row + 1);
+      // Под бейджем уровня (он занимает ~0.17s сверху).
+      const by = ty + Math.round(s * 0.20) + row * (bh + 1);
+      // Не залезаем на плашку названия: если не влезли — не рисуем вовсе.
+      const nameTop = ty + s - Math.max(11, Math.round(s * 0.125)) -
+                      Math.max(2, s * 0.02);
+      if (by + bh > nameTop) continue;
+
+      const bx = tx + 2;
+
+      // Заливка цветом альянса, тёмная кромка: бейдж должен читаться и на
+      // светлой плитке, и на цветной земле.
       const col = FURN_COLOR(tag);
-      const sel = SEL && SEL.kind === 'furn' && SEL.furn === tag + f.x + '-' + f.y;
+      const sel = SEL && SEL.kind === 'furn' &&
+                  SEL.furn === tag + f.x + '-' + f.y;
+      g.fillStyle = col;
+      g.fillRect(bx, by, bw, bh);
+      g.strokeStyle = sel ? '#1d4ed8'
+        : 'rgba(24,28,36,0.55)';
+      g.lineWidth = sel ? 2 : 1;
+      g.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
 
-      // Плавник: треугольник вниз, чтобы фишка читалась как метка на
-      // карте, а не как ещё одна плитка.
-      g.beginPath();
-      g.arc(cx, cy, R, 0, Math.PI * 2);
-      g.fillStyle = col; g.fill();
-      g.lineWidth = sel ? 3 : 1.5;
-      g.strokeStyle = sel ? '#1d4ed8' : 'rgba(255,255,255,0.9)';
-      g.stroke();
-
-      // огонёк внутри
-      g.beginPath();
-      g.arc(cx, cy, R * 0.34, 0, Math.PI * 2);
-      g.fillStyle = '#fff3d6'; g.fill();
-
-      // подпись тега — только когда плитка достаточно крупная
-      if (s >= 52 && tag) {
-        g.font = '700 ' + Math.max(7, Math.round(s * 0.075)) +
-          'px -apple-system,Segoe UI,sans-serif';
-        const aw = g.measureText(tag).width;
-        g.fillStyle = 'rgba(30,34,42,0.82)';
-        g.fillRect(cx - aw / 2 - 3, cy + R + 1, aw + 6, 12);
-        g.fillStyle = '#fff';
-        g.textAlign = 'center'; g.textBaseline = 'middle';
-        g.fillText(tag, cx, cy + R + 7.5);
-        g.textAlign = 'start'; g.textBaseline = 'alphabetic';
+      // Текст обрезается по ширине бейджа, а не вылезает за плитку.
+      let tt = tag;
+      g.fillStyle = '#fff';
+      g.textAlign = 'left'; g.textBaseline = 'middle';
+      if (tw + 4 <= bw) {
+        g.fillText(tt, bx + 2.5, by + bh / 2 + 0.5);
+      } else {
+        while (tt.length > 1 &&
+               g.measureText(tt + '…').width > bw - 4) {
+          tt = tt.slice(0, -1);
+        }
+        g.fillText(tt + '…', bx + 2.5, by + bh / 2 + 0.5);
       }
+      g.textAlign = 'start'; g.textBaseline = 'alphabetic';
 
-      MARS.push({kind: 'furn', no: null, x: cx, y: cy, r: R + 4,
+      MARS.push({kind: 'furn', no: null,
+                 x: bx + bw / 2, y: by + bh / 2, r: Math.max(bw, bh) / 2 + 2,
                  ref: f, tile: true, furnTag: tag,
-                 box: [cx - R, cy - R, R * 2, R * 2]});
+                 box: [bx, by, bw, bh]});
     }
   }
+
   return true;
 }
 
@@ -2415,6 +2655,140 @@ const ALLY_TILE_EDGE = ['#c56aa4', '#3f9d92', '#b8912c', '#5b7fbe',
                         '#8f79c4', '#c16a55', '#6d9c4c', '#3f92a8',
                         '#b2649b', '#8a8f3f', '#b07b57', '#6b6dae'];
 
+// ══════════════════════════════════════════════════════════════════════
+// СТАТИСТИКА АЛЬЯНСА: ЧТО ЗАХВАЧЕНО И СКОЛЬКО ЭТО ДАЁТ В ЧАС (v31.533)
+// ══════════════════════════════════════════════════════════════════════
+//
+// Просьба 03.12: «при нажатии на альянс выводилось, какие города во
+// владении, и подсчитывался общий доход городов: если один город с бонусом
+// даёт 100 красных кристаллов в час и второй — то в сумме 200; и бонусы
+// так же — если на 2 города 2 бонуса на зерно или дерево, то тоже
+// плюсовалось».
+//
+// ЧТО СКЛАДЫВАЕМ И ПОЧЕМУ ИМЕННО ЭТО.
+//
+//   доход — crystal_h и coal_h у КАЖДОЙ клетки каталога (350…1000 у городов
+//           по уровню, 100…150 у раскопок). Это единственное поле дохода,
+//           которое вообще существует: в пакете карты его нет.
+//
+//   бонусы — строка вида «Продукция зерна ↑ +5%». Тип ресурса и процент
+//           разбираются регулярным выражением, проценты ОДНОГО типа
+//           складываются. «2 города по +5% на зерно» = «+10% на зерно» —
+//           ровно то, что просил пользователь.
+//
+// ЧЕГО НЕ ДЕЛАЕМ. Не переводим проценты в единицы ресурса. «+10% зерна» —
+// это доля от добычи, а добычи зерна в данных нет ни в пакете, ни в
+// каталоге (там только кристалл и уголь). Умножать процент на кристалл
+// было бы выдумкой, поэтому в панели процент остаётся процентом.
+//
+// ОТКУДА ВЛАДЕЛЕЦ. obj_alliance из скана — тот же, что красит плитку.
+// Клетки без владельца объекта в статистику не идут: «у этого альянса
+// земля» и «у этого альянса объект» — разные вопросы, и второй точнее.
+
+// Разбор бонуса на (тип, процент). Возвращает null, если строка не по
+// формату: тогда бонус попадёт в счётчик «не разобрано», а не в сумму.
+function parseBonus(b) {
+  if (!b) return null;
+  const t = String(b).replace(/↑/g, ' ').trim();
+  const m = t.match(/^(.*?)\s*\+?\s*([\d]+(?:[.,]\d+)?)\s*%\s*$/);
+  if (!m) return null;
+  const pct = Number(m[2].replace(',', '.'));
+  if (!isFinite(pct)) return null;
+  return {kind: m[1].trim(), pct: pct};
+}
+
+// Русские подписи типов бонуса. Ключи — как в каталоге после разбора.
+const BONUS_KIND = {
+  'Продукция зерна': 'зерно',
+  'Продукция древесины': 'древесина',
+  'Продукция травы': 'трава',
+  'Ускорение сбора': 'ускорение сбора',
+  'Скорость исследований': 'исследования',
+  'Скорость строительства': 'строительство',
+  'Скорость обучения': 'обучение',
+  'Скорость лечения': 'лечение',
+};
+
+// ПОРЯДОК ВЫВОДА. Продукция первой: это доход, ради которого захватывают.
+// Внутри — зерно, древесина, трава, как в игре.
+const BONUS_ORDER = ['Продукция зерна', 'Продукция древесины', 'Продукция травы',
+                     'Ускорение сбора', 'Скорость строительства',
+                     'Скорость исследований', 'Скорость обучения',
+                     'Скорость лечения'];
+
+function bonusRank(kind) {
+  const i = BONUS_ORDER.indexOf(kind);
+  return i < 0 ? 99 : i;
+}
+
+// ПОЛНАЯ СВОДКА ПО АЛЬЯНСАМ. Одна функция считает и панель, и клик по
+// альянсу — чтобы список и всплывающая карточка не разошлись в числах.
+function allyStats() {
+  const cells = TILE_CELLS();
+  const owners = tileOwners(cells);
+  const by = new Map();
+
+  for (const c of cells) {
+    if (c.scanned === false) continue;        // скан не смотрел — не знаем
+    const own = owners.get(c.x + ',' + c.y);
+    const tag = own && own.obj_alliance;
+    if (!tag) continue;                        // владелец объекта неизвестен
+
+    let r = by.get(tag);
+    if (!r) {
+      r = {tag: tag, tiles: 0, cities: 0, exc: 0, crystal: 0, coal: 0,
+           bonus: new Map(), badBonus: 0, objects: []};
+      by.set(tag, r);
+    }
+    r.tiles += 1;
+    if (c.kind === 'excavation') r.exc += 1; else r.cities += 1;
+
+    // ДОХОД. Числа из каталога; null — значит «нет такого дохода», а не
+    // ноль: у деревни угля нет вовсе, и прибавлять 0 правильно, а вот
+    // показывать строку «уголь 0» — нет.
+    if (c.crystal_h != null) r.crystal += Number(c.crystal_h) || 0;
+    if (c.coal_h != null) r.coal += Number(c.coal_h) || 0;
+
+    // БОНУСЫ. Складываем проценты одного типа.
+    const p = parseBonus(c.bonus);
+    if (p) r.bonus.set(p.kind, (r.bonus.get(p.kind) || 0) + p.pct);
+    else if (c.bonus) r.badBonus += 1;
+
+    r.objects.push(c);
+  }
+
+  const list = [...by.values()].sort((a, b) => b.tiles - a.tiles ||
+    a.tag.localeCompare(b.tag, 'ru'));
+
+  // ВСЕГО ПО КАРТЕ — сумма по альянсам. Нужна, чтобы под панелью было
+  // видно, какая доля карты охвачена захватами.
+  const total = {tiles: 0, crystal: 0, coal: 0, bonus: new Map()};
+  for (const r of list) {
+    total.tiles += r.tiles;
+    total.crystal += r.crystal;
+    total.coal += r.coal;
+    r.bonus.forEach((v, k) => total.bonus.set(k, (total.bonus.get(k) || 0) + v));
+  }
+  return {list: list, total: total};
+}
+
+// Строка бонусов для HTML: «зерно +12% · древесина +14%».
+function bonusText(map) {
+  if (!map || !map.size) return '';
+  return [...map.entries()]
+    .sort((a, b) => bonusRank(a[0]) - bonusRank(b[0]))
+    .map(([k, v]) => (BONUS_KIND[k] || k) + ' +' + fmtPct(v) + '%')
+    .join(' · ');
+}
+
+// Проценты бывают дробные (после деления не появляются, но бережёмся):
+// 12 выводим как «12», 12.5 — как «12,5».
+function fmtPct(v) {
+  const n = Number(v);
+  if (!isFinite(n)) return '0';
+  return (Math.round(n * 10) / 10).toLocaleString('ru-RU');
+}
+
 function ALLY_COLOR(tag) {
   // Устойчивый цвет по тегу: тот же hash, что у печей, но своя палитра.
   if (!tag) return null;
@@ -2440,6 +2814,24 @@ function FURN_COLOR(tag) {
 //
 // ОСЬ Y ПЕРЕВЁРНУТА: в игре y=1 — низ, y=999 — верх, а экранная ось
 // идёт вниз. Поэтому берётся расстояние ОТ ВЕРХА: (maxY - y).
+// ГДЕ НАЧИНАЕТСЯ ПЛАШКА НАЗВАНИЯ ПЛИТКИ (v31.532).
+//
+// Подпись печи нельзя ставить туда, где начинается белая плашка с именем
+// объекта: тёмный прямоугольник поверх неё читается как обрезанное слово.
+// Считаем ту же геометрию, что и в отрисовке названия, — иначе значения
+// разойдутся при смене размера плитки.
+//
+// Возвращает ВЕРХНЮЮ координату плашки у САМОГО НИЖНЕГО ряда, то есть
+// самую опасную границу на карте: выше неё подпись печи всегда безопасна.
+function tileBottomLabelTop(s) {
+  if (!s) return null;
+  const L = tileLayout();
+  if (!L) return null;
+  const plH = Math.max(11, Math.round(s * 0.125));
+  const top = TILE.py + (L.rows - 1) * s;
+  return top + s - plH - Math.max(2, s * 0.02);
+}
+
 function tileScreenX(x, L, kx, s) {
   return TILE.px + ((x - L.minX) / (kx || 1)) * s;
 }
@@ -2766,35 +3158,29 @@ function objectCardHTML(o, kind, compact) {
   if (kind === 'furn' || o.type === 'furnace' || o.kind === 'furnace') {
     const tag = o.tag || o.alliance || '';
     const nm = o.name || o.owner || '';
-    // УРОВЕНЬ В ШАПКЕ (v31.527). В игре окно печи начинается с «Lv.1»,
-    // а на сайте уровень был только в списке справа — в самой карточке
-    // его не было вовсе.
-    const flvl = (o.level != null) ? 'Lv.' + esc(o.level) : '';
-    L.push('<div class="oc-name">' + (flvl ? flvl + ' ' : '') + 'Печь альянса' +
+    // БЕЗ УРОВНЯ, ПРОЧНОСТИ И ЧАСТЕЙ (v31.533).
+    //
+    // Просьба 03.12: «прочность печи можно убрать, так же надпись частей
+    // и уровень, чтобы не было». Это не только вкус — по этим полям не
+    // было достоверных данных:
+    //
+    //   УРОВЕНЬ. Пакет его не отдаёт вовсе; в коде стоит заглушка 1 с
+    //   пометкой «окно (наблюдено Lv.1)». То есть Lv.1 — не измерение, а
+    //   постоянная, и на всех девяти кадрах она совпала случайно.
+    //
+    //   ПРОЧНОСТЬ. Максимум снят со скриншота, текущую пакет отдаёт как
+    //   200000 у ВСЕХ печей во всех дампах — это тоже максимум. «24 627 /
+    //   200 000» у «бро» держится на каталоге, а не на пакете.
+    //
+    //   ЧАСТИ. Число посчитано по близости координат (порог 8), а не
+    //   пришло из пакета. На кадре 09:46 у печей вышло 8, 0 и 4 части —
+    //   цифра ничего не значит.
+    //
+    // Остаётся то, что проверено: тег альянса, название и координаты.
+    L.push('<div class="oc-name">' + 'Печь альянса' +
       (tag ? ' <span class="oc-tag" style="background:' + FURN_COLOR(tag) + '">' +
         esc(tag) + '</span>' : '') + '</div>');
     if (nm) L.push('<div class="oc-sub">' + esc(nm) + '</div>');
-    // ПРОЧНОСТЬ — ДРОБЬ, КАК В ИГРЕ (v31.527).
-    // В игре «24627/200000» у повреждённой и «200000/200000» у целой.
-    // На сайте было одно число, и по нему нельзя было понять, цела ли
-    // печь. Максимум берётся из каталога (hp_max), текущая — из hp.
-    const hpCur = (o.hp != null) ? o.hp : o.hp_cur;
-    if (hpCur != null) {
-      const hpMax = (o.hp_max != null) ? o.hp_max
-        : (o.hp && o.hp_cur ? o.hp_cur : null);
-      const hpTxt = (hpMax != null && Number(hpMax) !== Number(hpCur))
-        ? fmtNum(hpCur) + ' / ' + fmtNum(hpMax)
-        : (hpMax != null ? fmtNum(hpCur) + ' / ' + fmtNum(hpMax)
-                         : fmtNum(hpCur));
-      L.push('<div class="oc-kv"><span>прочность</span><b>' +
-        esc(hpTxt) + '</b></div>');
-    }
-    if (o.troops != null) {
-      L.push('<div class="oc-kv"><span>войск</span><b>' + esc(o.troops) + '</b></div>');
-    }
-    if (o.status) {
-      L.push('<div class="oc-kv"><span>состояние</span><b>' + esc(o.status) + '</b></div>');
-    }
     L.push(coordLine(o));
     return '<div class="oc">' + L.join('') + '</div>';
   }
