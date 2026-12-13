@@ -320,6 +320,28 @@ aside{
   margin-top:8px;display:flex;flex-wrap:wrap;gap:5px 14px;font-size:13px;color:var(--dim);
 }
 .item .facts i{font-style:normal;color:var(--text);font-weight:600}
+/* ВЛАДЕЛЕЦ В КАРТОЧКЕ СПИСКА (v31.597).
+   В списке «Города»/«Раскопки» владельца не было ВООБЩЕ: facts собирались
+   из прочности, кристалла, гарнизона и координат. Человек листал список и
+   не мог отличить захваченное от пустого — приходилось открывать каждую
+   карточку на карте. Теперь владелец стоит первой строкой. */
+.item .own{
+  margin-top:8px;display:flex;align-items:center;flex-wrap:wrap;gap:6px;
+  font-size:13.5px;color:var(--dim);
+}
+.item .own .tag{
+  font-size:12.5px;font-weight:700;color:#fff;border-radius:6px;
+  padding:2px 8px;white-space:nowrap;
+}
+.item .own b{color:var(--text);font-weight:600}
+.item .own.free{color:var(--dim2)}
+.item .own.expired{color:var(--amber)}
+.item .own .pill{
+  font-size:11.5px;font-weight:700;border-radius:6px;padding:2px 7px;
+  white-space:nowrap;border:1px solid var(--line);
+}
+.item .own .pill.hold{color:var(--green);border-color:#1f6b3a;background:#12251a}
+.item .own .pill.gone{color:var(--amber);border-color:#6b5420;background:#241d10}
 .item .vars{margin-top:7px;font-size:12.5px;color:var(--dim);line-height:1.5}
 .item .vars span{
   display:inline-block;background:var(--panel2);border-radius:6px;
@@ -1177,6 +1199,116 @@ function cityMatches(c, q) {
   return hay.indexOf(q) >= 0;
 }
 
+// ВЛАДЕЛЕЦ ОБЪЕКТА ДЛЯ КАРТОЧКИ СПИСКА (v31.597).
+//
+// Почему отдельная функция, а не три строки в каждой карточке. Владельца
+// надо показать ОДИНАКОВО в «Городах» и в «Раскопках», и одинаково честно
+// в четырёх разных состояниях:
+//
+//   1. тег есть, срок держится        → «[ТЕГ] Имя · захвачено до 14.12»
+//   2. тег есть, срок ИСТЁК           → «[ТЕГ] Имя · срок истёк 09.12»
+//   3. имя есть, тега нет             → «Имя · тег не пришёл»
+//   4. нет ни имени, ни тега          → «свободен» / «не проверено»
+//
+// Раньше четвёртое состояние печаталось ВСЕГДА, когда не было тега, — и
+// 42 объекта с названным владельцем показывались «ничей». Разделение
+// «нет данных» и «никого нет» здесь принципиально: по нему строят маршрут.
+function ownHTML(o) {
+  if (!o) return '';
+  // v31.597: owner_tag — тег владельца, выведенный из имени (у раскопок
+  // f500.7 не означает владельца). Он главнее; alliance — запасной путь.
+  const tag = o.owner_tag || o.obj_alliance || o.alliance || null;
+  const owner = o.owner || null;
+  const until = (o.until != null) ? Number(o.until) : null;
+  const expired = (o.hold_expired === true) ||
+    (until != null && until <= Date.now());
+
+  // Срок: «до 14.12 18:20» или «истёк 09.12 15:32».
+  let when = '';
+  if (until != null) {
+    const d = new Date(until).toLocaleString('ru-RU',
+      {day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'});
+    when = d.replace(',', '');
+  }
+
+  if (tag) {
+    const col = ALLY_EDGE(tag);
+    let h = '<div class="own' + (expired ? ' expired' : '') + '">' +
+      '<span class="tag" style="background:' + col + '">' + esc(tag) + '</span>';
+    if (owner && owner !== tag) h += '<b>' + esc(owner) + '</b>';
+    if (when) {
+      h += expired
+        ? '<span class="pill gone">срок истёк ' + esc(when) + '</span>'
+        : '<span class="pill hold">держится до ' + esc(when) + '</span>';
+    } else if (!expired) {
+      h += '<span class="pill hold">захвачен</span>';
+    }
+    return h + '</div>';
+  }
+
+  // Тега нет. Но имя владельца есть — значит захват БЫЛ, и молчать об этом
+  // нельзя (именно здесь терялись 42 объекта).
+  if (owner) {
+    let h = '<div class="own' + (expired ? ' expired' : '') + '">' +
+      '<b>' + esc(owner) + '</b>' +
+      '<span class="pill gone">тег не пришёл</span>';
+    if (when) {
+      h += expired
+        ? '<span class="pill gone">срок истёк ' + esc(when) + '</span>'
+        : '<span class="pill hold">держится до ' + esc(when) + '</span>';
+    }
+    return h + '</div>';
+  }
+
+  // Ни имени, ни тега. Различаем «свободен» и «не проверено»: это разные
+  // утверждения, и путать их нельзя.
+  const cov = (o.scanned !== false);
+  return '<div class="own free">' +
+    (cov ? 'свободен — владельца нет' : 'не проверено — вне охвата скана') +
+    '</div>';
+}
+
+// СВОДКА ЗАХВАТА ПО СПИСКУ (v31.597).
+//
+// Шапка списка говорила «Городов с бонусом: 84, у 84 бонус подтверждён» —
+// то есть про БОНУС, а вопрос был про ЗАХВАТ. Человек открывал список,
+// чтобы понять «что уже чьё и что свободно», и ответа не получал.
+//
+// Считаем три числа и печатаем их в шапке. «Неизвестно» — объект с именем
+// владельца, но без тега (сервер не прислал f500.7): он не свободен, но и
+// тега у нас нет. Считать его свободным нельзя, а молчать — соврём.
+function holdStats(list) {
+  let held = 0, expired = 0, tagged = 0, named = 0, free = 0;
+  for (const o of list) {
+    const tag = o.owner_tag || o.obj_alliance || o.alliance || null;
+    const hasOwner = !!o.owner;
+    const until = (o.until != null) ? Number(o.until) : null;
+    const exp = (o.hold_expired === true) ||
+      (until != null && until <= Date.now());
+    if (tag) { tagged += 1; if (exp) expired += 1; else held += 1; continue; }
+    if (hasOwner) { named += 1; if (exp) expired += 1; continue; }
+    free += 1;
+  }
+  return {held, expired, tagged, named, free, total: list.length};
+}
+
+function holdHead(st, what) {
+  // ЧИСЛА ДОЛЖНЫ СКЛАДЫВАТЬСЯ В «ВСЕГО» (v31.597).
+  //
+  // Захвачено = только ДЕЙСТВУЮЩИЕ (срок ещё идёт). Просроченные идут
+  // отдельной строкой, иначе «Захвачено 75 · срок истёк 2» читается как
+  // 77 объектов при 75 с тегом, и человек не понимает, чему верить.
+  const bits = [];
+  bits.push('Захвачено: <b>' + esc(st.held) + '</b>');
+  if (st.named) {
+    bits.push('владелец без тега: <b>' + esc(st.named) + '</b>');
+  }
+  if (st.expired) bits.push('срок истёк: <b>' + esc(st.expired) + '</b>');
+  bits.push('свободно: <b>' + esc(st.free) + '</b>');
+  return '<div class="listhead">' + what + ' всего <b>' +
+    esc(st.total) + '</b>. ' + bits.join(' · ') + '</div>';
+}
+
 function sortCities(arr) {
   const m = SORT.cities;
   return arr.slice().sort((a, b) => {
@@ -1224,7 +1356,7 @@ function cityCard(c) {
       '</div>' +
       '<div class="tier">' +
         (c.tier != null ? 'тир ' + esc(c.tier) : '') + '</div>' +
-    '</div>' + bonus + vars +
+    '</div>' + ownHTML(c) + bonus + vars +
     '<div class="facts">' + facts.join('') + '</div>' +
     '</button>';
 }
@@ -1267,10 +1399,10 @@ function renderCities() {
   // плитки-счётчика, но и отсюда: одно и то же число в двух местах экрана
   // на телефоне превращалось в шум. Человеку нужно «сколько с бонусом», а
   // не «сколько всего городов на карте».
-  const head =
-    '<div class="listhead">Городов с бонусом: <b>' + esc(list.length) + '</b>. ' +
-    'У <b>' + esc(withBonus) + '</b> бонус подтверждён, у остальных известны ' +
-    'только возможные варианты.' +
+  // v31.597: шапка отвечает на вопрос «что чьё», а не только «где бонус».
+  const head = holdHead(holdStats(list), 'Городов с бонусом:') +
+    '<div class="listhead" style="padding-top:0">У <b>' + esc(withBonus) +
+    '</b> бонус подтверждён, у остальных известны только возможные варианты.' +
     (hiddenTiers.length
       ? '<br>Скрыто слоями: <b>' + esc(hiddenTiers.join(', ')) + '</b>.'
       : '') + '</div>';
@@ -1296,6 +1428,7 @@ function excCard(e) {
       '<div class="hdr"><div class="name">' +
         esc(e.name || 'Раскопки цитадели') + ' · ' + esc(e._no) + '</div></div>' +
     '</div>' +
+    ownHTML(e) +
     (e.bonus ? '<div class="bonus">' + esc(e.bonus) + '</div>' : '') +
     '<div class="facts">' + facts.join('') + '</div>' +
     '</button>';
@@ -1303,10 +1436,12 @@ function excCard(e) {
 
 function renderExc() {
   const list = LAYERS.exc ? (DATA.excavations || []) : [];
+  // v31.597: та же шапка, что у городов — «что чьё», а не только «сколько».
   $('pExc').innerHTML =
-    '<div class="listhead">Раскопки дают добычу ресурсов. Всего на карте ' +
-    '<b>' + esc(list.length) + '</b>. Нажмите на карточку — точка подсветится ' +
-    'на карте.</div>' + list.map(excCard).join('');
+    holdHead(holdStats(list), 'Раскопок:') +
+    '<div class="listhead" style="padding-top:0">Раскопки дают добычу ' +
+    'ресурсов. Нажмите на карточку — точка подсветится на карте.</div>' +
+    list.map(excCard).join('');
   bindItems($('pExc'));
 }
 
@@ -1788,11 +1923,22 @@ function tileOwners(cells) {
     // Раз поле присутствует — alliance больше не считается тегом объекта.
     const hasObjField = Object.prototype.hasOwnProperty.call(c, 'obj_alliance');
     const objTag = hasObjField ? c.obj_alliance : (c.alliance || null);
-    if (!objTag && !land) continue;
+    // v31.597: ОБЪЕКТ С ИМЕНЕМ ВЛАДЕЛЬЦА, НО БЕЗ ТЕГА.
+    //
+    // Сервер присылает f500.10 (имя владельца) и оставляет пустым f500.7
+    // (тег). На скане 13.12 так было у 42 объектов из 147. Раньше строка
+    // `if (!objTag && !land) continue;` выбрасывала их ЦЕЛИКОМ: ни в
+    // панели захватов, ни в карточке. Помечаем такую клетку отдельным
+    // полем, чтобы её видели обе стороны — и не выдавали за свободную.
+    const ownerName = c.owner || null;
+    if (!objTag && !land && !ownerName) continue;
     const rec = land
       ? Object.assign({}, land)
       : {alliance: null, cities: 0, share: null, mixed: null};
     rec.obj_alliance = objTag;
+    // v31.597: тег владельца из объекта — отдельным полем.
+    if (c.owner_tag) rec.owner_tag = c.owner_tag;
+    if (!objTag && !c.owner_tag && ownerName) rec.owner_untagged = ownerName;
     rec.land_alliance = land ? land.alliance : null;
     rec.obj_under_land = !!(objTag && land && land.alliance &&
                             land.alliance !== objTag);
@@ -2798,8 +2944,30 @@ function allyStats() {
   for (const c of cells) {
     if (c.scanned === false) continue;        // скан не смотрел — не знаем
     const own = owners.get(c.x + ',' + c.y);
-    const tag = own && own.obj_alliance;
-    if (!tag) continue;                        // владелец объекта неизвестен
+    // v31.597: ЕСЛИ ТЕГА НЕТ, НО ВЛАДЕЛЕЦ НАЗВАН — объект ВСЁ РАВНО ЗАНЯТ.
+    //
+    // Здесь терялись 42 захваченных объекта из 147: у них пуст f500.7,
+    // и панель молча пропускала их (continue). Теперь такой объект идёт в
+    // отдельную строку «владелец без тега» — он не свободен, но и тега у
+    // нас нет, и выдавать его за чужой нельзя.
+    const tag = own && (own.owner_tag || own.obj_alliance);
+    if (!tag) {
+      if (own && own.owner_untagged) {
+        let r = by.get(own.owner_untagged);
+        if (!r) {
+          r = {tag: own.owner_untagged, tiles: 0, cities: 0, exc: 0,
+               crystal: 0, coal: 0, bonus: new Map(), badBonus: 0,
+               objects: [], untagged: true};
+          by.set(own.owner_untagged, r);
+        }
+        r.tiles += 1;
+        if (c.kind === 'excavation') r.exc += 1; else r.cities += 1;
+        if (c.crystal_h != null) r.crystal += Number(c.crystal_h) || 0;
+        if (c.coal_h != null) r.coal += Number(c.coal_h) || 0;
+        r.objects.push(c);
+      }
+      continue;                        // ни тега, ни имени — не знаем
+    }
 
     let r = by.get(tag);
     if (!r) {
@@ -3379,6 +3547,40 @@ function objectCardHTML(o, kind, compact) {
       L.push('<div class="oc-kv"><span>держится до</span><b>' + esc(when) +
         ' <span class="oc-muted" style="display:inline">(' + esc(rest) +
         ')</span></b></div>');
+    }
+  } else if (o.owner || (own0 && own0.owner_untagged)) {
+    // ВЛАДЕЛЕЦ НАЗВАН, ТЕГА НЕТ (v31.597).
+    //
+    // До этой ветки 42 захваченных объекта из 147 попадали в «объект
+    // ничей»: сервер прислал имя владельца (f500.10), но оставил пустым
+    // тег (f500.7), а карточка смотрела только на тег. Человек читал
+    // «ничей» про город, который в игре подписан «[SUD]Suicide Squad*»
+    // и держится до 15.12.
+    //
+    // Имя владельца — ФАКТ из пакета, поэтому пишем его прямо, а рядом
+    // честно говорим, чего не хватает.
+    const nm2 = o.owner || (own0 && own0.owner_untagged) || null;
+    const until2 = (o.until != null) ? Number(o.until) : null;
+    const exp2 = (o.hold_expired === true) ||
+      (until2 != null && until2 <= Date.now());
+    L.push('<div class="oc-kv"><span>владелец</span><b>' +
+      esc(nm2) + '</b></div>');
+    L.push('<div class="oc-muted">тег альянса в этом скане не пришёл ' +
+      '(поле f500.7 пусто) — имя владельца прислал сервер</div>');
+    if (o.captured) {
+      const cap2 = new Date(Number(o.captured))
+        .toLocaleString('ru-RU', {day: '2-digit', month: '2-digit',
+                                 hour: '2-digit', minute: '2-digit'});
+      L.push('<div class="oc-kv"><span>захвачено</span><b>' + esc(cap2) +
+        '</b></div>');
+    }
+    if (until2 != null) {
+      const when2 = new Date(until2)
+        .toLocaleString('ru-RU', {day: '2-digit', month: '2-digit',
+                                 hour: '2-digit', minute: '2-digit'});
+      L.push('<div class="oc-kv"><span>' +
+        (exp2 ? 'срок истёк' : 'держится до') + '</span><b>' + esc(when2) +
+        '</b></div>');
     }
   } else {
     // НЕ ПУТАТЬ «НИЧЕЙ» И «НЕ ПРОВЕРЕНО» (v31.527).
